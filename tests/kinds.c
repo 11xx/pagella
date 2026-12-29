@@ -1,4 +1,4 @@
-/* kinds first count: libpng writes random pictures of all kinds of colour, depth and filter, with and without
+/* kinds first count [folder]: libpng writes random pictures of all kinds of colour, depth and filter, with and without
  * interlacing, and this library has to read the same pixels as libpng, in a layout and a stride of its choice. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -214,6 +214,12 @@ int main(int argc, char **argv) {
         }
         uint8_t *theirs = read_theirs(&b, w, h, info.bits == 16U);
         compare(&b, theirs, &info);
+        if (argc > 3) { /* for the fuzzer */
+            char path[4096];
+            (void)snprintf(path, sizeof path, "%s/kind-%u.png", argv[3], s);
+            FILE *f = fopen(path, "wb");
+            CHECK(f != NULL && fwrite(b.at, 1, b.size, f) == b.size && fclose(f) == 0);
+        }
         free(theirs);
         free(b.at);
     }

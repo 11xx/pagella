@@ -39,10 +39,10 @@ try: $(OUT)/tests/try $(OUT)/tests/time_read
 
 # Each test takes the number of its first case and how many follow. Another FIRST gives other cases.
 FIRST ?= 0
-RANDOM_COUNT ?= 600
-DAMAGE_COUNT ?= 300
-KINDS_COUNT ?= 1500
-test: $(OUT)/kinds.txt $(OUT)/random.txt
+RANDOM_COUNT ?= 2500
+DAMAGE_COUNT ?= 2000
+KINDS_COUNT ?= 5000
+test: $(OUT)/kinds.txt $(OUT)/random.txt $(OUT)/damage.txt $(OUT)/no_memory.txt $(OUT)/calls.txt
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
 $(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)
@@ -64,7 +64,7 @@ check-plain:
 	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DWT_PLAIN' test
 check-threads:
 	$(MAKE) --no-print-directory OUT=$(OUT)/thread WERROR=-Werror CFLAGS='-O1 -g -fsanitize=thread' \
-	    RANDOM_COUNT=60 $(OUT)/thread/random.txt
+	    RANDOM_COUNT=300 $(OUT)/thread/random.txt
 check-header:
 	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pngtrial.h
 
@@ -72,7 +72,9 @@ check-header:
 FUZZ_SECONDS ?= 600
 fuzz:
 	@mkdir -p $(OUT)/fuzz/corpus
+	$(MAKE) --no-print-directory $(OUT)/tests/kinds && $(OUT)/tests/kinds 0 300 $(OUT)/fuzz/corpus
 	clang -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -Iinclude -Isrc -pthread -fsanitize=fuzzer $(SANITIZERS) \
+	    -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION \
 	    tests/fuzz_read.c $(wildcard src/*.c) -o $(OUT)/fuzz/fuzz_read
 	$(OUT)/fuzz/fuzz_read -max_len=20000 -timeout=20 -max_total_time=$(FUZZ_SECONDS) \
 	    -artifact_prefix=$(OUT)/fuzz/ $(OUT)/fuzz/corpus

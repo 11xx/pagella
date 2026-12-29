@@ -24,6 +24,15 @@ size_t pt_row_bytes(const pt_head *h, uint32_t width) {
     return (size_t)((bits + 7U) / 8U);
 }
 
+bool pt_is_sound(const uint8_t *chunk, uint32_t length) {
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    (void)chunk, (void)length;
+    return true; /* what a fuzzer changes would hardly ever get past this */
+#else
+    return pt_number(chunk + PT_CHUNK_HEAD + length) == pt_crc(0, chunk + 4, (size_t)length + 4U);
+#endif
+}
+
 static bool read_size(const uint8_t *p, pt_head *h) {
     h->width = pt_number(p);
     h->height = pt_number(p + 4);
@@ -91,7 +100,7 @@ static bool is_named(const uint8_t *chunk, const char *name) {
 static pngtrial_status read_chunk(const uint8_t *chunk, uint32_t length, pt_head *h) {
     const uint8_t *p = chunk + PT_CHUNK_HEAD;
     const bool is_needed = (chunk[4] & 0x20U) == 0U;
-    if (pt_number(p + length) != pt_crc(0, chunk + 4, (size_t)length + 4U)) {
+    if (!pt_is_sound(chunk, length)) {
         return is_needed ? PNGTRIAL_DAMAGED : PNGTRIAL_OK;
     }
     if (is_named(chunk, "PLTE")) {
@@ -121,7 +130,7 @@ pngtrial_status pt_read_head(const uint8_t *file, size_t size, pt_head *head) {
     }
     *head = (pt_head){0};
     const uint8_t *first = file + PT_SIGNATURE;
-    if (pt_number(first) != 13U || !is_named(first, "IHDR") || pt_number(first + 21) != pt_crc(0, first + 4, 17) ||
+    if (pt_number(first) != 13U || !is_named(first, "IHDR") || !pt_is_sound(first, 13) ||
         !read_size(first + PT_CHUNK_HEAD, head)) {
         return PNGTRIAL_DAMAGED;
     }

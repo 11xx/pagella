@@ -46,6 +46,9 @@ static inline uint32_t pt_number(const uint8_t *p) {
     return (uint32_t)p[0] << 24U | (uint32_t)p[1] << 16U | (uint32_t)p[2] << 8U | (uint32_t)p[3];
 }
 
+/* Whether the checksum of a whole chunk is right. */
+bool pt_is_sound(const uint8_t *chunk, uint32_t length);
+
 pngtrial_status pt_read_head(const uint8_t *file, size_t size, pt_head *head);
 
 /* The bytes of a row without that of its filter. */

@@ -217,12 +217,25 @@ static inline __attribute__((always_inline)) wide16 load_wide(const uint8_t *p) 
     return __builtin_convertvector(v, wide16);
 }
 
-static inline __attribute__((always_inline)) wide16 size_of(wide16 v) {
-    const wide16 sign = v >> 15;
-    return (v ^ sign) - sign;
+/* What a filter looks at for sixteen bytes. */
+typedef struct near {
+    wide16 left, up, corner;
+} near;
+
+static inline __attribute__((always_inline)) near load_near(const uint8_t *row, const uint8_t *above, size_t i,
+                                                            size_t step) {
+    return (near){load_wide(row + i - step), load_wide(above + i), load_wide(above + i - step)};
 }
 
-static inline __attribute__((always_inline)) wide16 guess(pt_filter filter, wide16 left, wide16 up, wide16 corner) {
+static inline __attribute__((always_inline)) wide16 size_of(const wide16 *v) {
+    const wide16 sign = *v >> 15;
+    return (*v ^ sign) - sign;
+}
+
+static inline __attribute__((always_inline)) wide16 guess(pt_filter filter, const near *n) {
+    const wide16 left = n->left;
+    const wide16 up = n->up;
+    const wide16 corner = n->corner;
     switch (filter) {
     case PT_SUB:
         return left;
@@ -231,9 +244,12 @@ static inline __attribute__((always_inline)) wide16 guess(pt_filter filter, wide
     case PT_AVERAGE:
         return (left + up) >> 1;
     case PT_PAETH: {
-        const wide16 to_left = size_of(up - corner);
-        const wide16 to_up = size_of(left - corner);
-        const wide16 to_corner = size_of(left + up - 2 * corner);
+        const wide16 by_left = up - corner;
+        const wide16 by_up = left - corner;
+        const wide16 by_corner = by_left + by_up;
+        const wide16 to_left = size_of(&by_left);
+        const wide16 to_up = size_of(&by_up);
+        const wide16 to_corner = size_of(&by_corner);
         const wide16 is_left = (to_left <= to_up) & (to_left <= to_corner);
         const wide16 is_up = to_up <= to_corner;
         return (left & is_left) | (~is_left & ((up & is_up) | (corner & ~is_up)));
@@ -278,11 +294,10 @@ static inline __attribute__((always_inline)) pt_filter pick(const uint8_t *row, 
         wide16 sum[PT_FILTERS] = {{0}};
         for (int n = 0; n < 128 && i + 16U <= size; ++n, i += 2U * SAMPLED) {
             const wide16 here = load_wide(row + i);
-            const wide16 left = load_wide(row + i - step);
-            const wide16 up = load_wide(above + i);
-            const wide16 corner = load_wide(above + i - step);
+            const near around = load_near(row, above, i, step);
             for (int f = PT_SUB; f < PT_FILTERS; ++f) {
-                sum[f] += size_of((here - guess((pt_filter)f, left, up, corner)) << 8 >> 8);
+                const wide16 rest = (here - guess((pt_filter)f, &around)) << 8 >> 8;
+                sum[f] += size_of(&rest);
             }
         }
         for (int f = PT_SUB; f < PT_FILTERS; ++f) {
@@ -303,8 +318,8 @@ static inline __attribute__((always_inline)) pt_filter pick(const uint8_t *row, 
 static inline __attribute__((always_inline)) void
 filter_with(pt_filter filter, const uint8_t *row, const uint8_t *above, uint8_t *out, size_t size, size_t step) {
     for (size_t i = step; i < size; i += 16U) {
-        const wide16 v = load_wide(row + i) -
-                         guess(filter, load_wide(row + i - step), load_wide(above + i), load_wide(above + i - step));
+        const near around = load_near(row, above, i, step);
+        const wide16 v = load_wide(row + i) - guess(filter, &around);
         const bytes16 coded = __builtin_convertvector(v, bytes16);
         const size_t n = size - i;
         memcpy(out + i, &coded, (n < 16U) ? n : 16U);

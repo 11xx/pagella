@@ -132,8 +132,14 @@ static bool pixels_at(const job *j, size_t at, uint32_t *length, bool *is_cut) {
     return true;
 }
 
-static bool is_sound(const uint8_t *chunk, uint32_t length) {
-    return pt_number(chunk + PT_CHUNK_HEAD + length) == pt_crc(0, chunk + 4, (size_t)length + 4U);
+/* Whether a stream has the checksum that the file says. */
+static bool is_whole(uint32_t adler, uint32_t said) {
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    (void)adler, (void)said;
+    return true;
+#else
+    return adler == said;
+#endif
 }
 
 /* Puts the contents of all chunks with pixels in a row. *joined is what has to be freed, if anything. */
@@ -143,7 +149,7 @@ static pngtrial_status join_pixels(job *j, const uint8_t **data, size_t *size, u
     uint32_t count = 0;
     bool is_cut = false;
     for (size_t at = j->head.pixels; !is_cut && pixels_at(j, at, &length, &is_cut); ++count) {
-        if (!is_cut && !is_sound(j->file + at, length)) {
+        if (!is_cut && !pt_is_sound(j->file + at, length)) {
             return PNGTRIAL_DAMAGED;
         }
         total += length;
@@ -226,7 +232,7 @@ static bool flow_rows(job *j, flow *f, rows_room *room) {
         }
     }
     uint32_t adler = 0;
-    return pt_inflate_finish(&f->z, f->bytes, f->at) && pt_inflate_trailer(&f->z, &adler) && adler == f->adler;
+    return pt_inflate_finish(&f->z, f->bytes, f->at) && pt_inflate_trailer(&f->z, &adler) && is_whole(f->adler, adler);
 }
 
 static pngtrial_status read_in_order(job *j) {
@@ -283,7 +289,7 @@ static bool read_piece(const pieces *p, uint8_t *memory, uint32_t index) {
     const uint32_t y = index * h->piece_rows;
     const uint32_t rows = is_last ? h->height - y : h->piece_rows;
     const uint32_t head = (index == 0U) ? ZLIB_HEAD : 0U;
-    if (length < head || !is_sound(chunk, length) || (index == 0U && !is_zlib_head(chunk + PT_CHUNK_HEAD))) {
+    if (length < head || !pt_is_sound(chunk, length) || (index == 0U && !is_zlib_head(chunk + PT_CHUNK_HEAD))) {
         return false;
     }
     pt_inflate *z = (pt_inflate *)(void *)memory;
@@ -342,7 +348,8 @@ static bool read_in_pieces(job *j, uint32_t asked) {
         }
         uint32_t length = 0;
         bool is_cut = false;
-        is_fine = is_fine && pixels_at(j, at, &length, &is_cut) && !is_cut && length == 4U && is_sound(j->file + at, 4);
+        is_fine =
+            is_fine && pixels_at(j, at, &length, &is_cut) && !is_cut && length == 4U && pt_is_sound(j->file + at, 4);
         p.whole = is_fine ? pt_number(j->file + at + PT_CHUNK_HEAD) : 0U;
     }
     pt_pool *pool = is_fine ? pt_pool_open(threads) : NULL;
@@ -356,7 +363,7 @@ static bool read_in_pieces(job *j, uint32_t asked) {
             const uint64_t count = (h->height - first < h->piece_rows) ? h->height - first : h->piece_rows;
             adler = pt_adler_join(adler, p.adler[i], count * p.line);
         }
-        is_fine = is_fine && adler == p.whole;
+        is_fine = is_fine && is_whole(adler, p.whole);
     }
     free(p.memory);
     free(p.at);
