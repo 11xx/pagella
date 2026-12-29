@@ -42,7 +42,7 @@ FIRST ?= 0
 RANDOM_COUNT ?= 600
 DAMAGE_COUNT ?= 300
 KINDS_COUNT ?= 1500
-test: $(OUT)/kinds.txt
+test: $(OUT)/kinds.txt $(OUT)/random.txt
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
 $(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)

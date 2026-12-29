@@ -22,7 +22,8 @@ typedef enum pt_kind {
 /*
  * An own chunk says that each chunk of pixels is a piece that can be read by itself: it begins and ends with a byte and
  * with a row, it refers to nothing before it, and the filter of its first row does not look up. It holds the rows of
- * each piece but the last as a number of 32 bits. Readers that do not know it lose nothing.
+ * each piece but the last as a number of 32 bits. The checksum of the stream has another chunk of pixels behind the
+ * pieces. Readers that do not know all this lose nothing.
  */
 #define PT_PIECES_NAME "piEC"
 

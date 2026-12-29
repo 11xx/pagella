@@ -4,19 +4,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <unistd.h>
-
 #include "chunks.h"
 #include "inflate.h"
 #include "pool.h"
 #include "rows_in.h"
 #include "sums.h"
+#include "threads.h"
 
 enum {
     WORK = 192 * 1024, /* bytes that are read before they become pixels, while they are still at hand */
     ZLIB_HEAD = 2,
-    THREAD_BYTES = 1 << 20, /* so many for each thread make it worth its start */
-    USUAL_THREADS = 8,
     PASSES = 7,
 };
 
@@ -270,7 +267,8 @@ typedef struct pieces {
     uint32_t count;
     size_t line;
     size_t *at; /* of each chunk */
-    uint32_t *adler;
+    uint32_t *adler; /* of each piece */
+    uint32_t whole; /* of all, as the file says */
     uint8_t *memory; /* for each thread its share of it */
     size_t share;
     _Atomic bool has_failed;
@@ -296,17 +294,10 @@ static bool read_piece(const pieces *p, uint8_t *memory, uint32_t index) {
     const size_t wanted = rows * p->line;
     size_t at = 0;
     if (!pt_inflate_until(z, bytes, &at, wanted) || at != wanted || !pt_inflate_finish(z, bytes, at) ||
-        (z->block == PT_ENDED) != is_last || (index != 0U && bytes[0] > PT_SUB)) {
+        z->in.next != z->in.end || (z->block == PT_ENDED) != is_last || (index != 0U && bytes[0] > PT_SUB)) {
         return false;
     }
     p->adler[index] = pt_adler(1, bytes, wanted);
-    if (is_last) { /* what the file says of the whole */
-        uint32_t all = 1;
-        if (!pt_inflate_trailer(z, &all)) {
-            return false;
-        }
-        p->adler[p->count] = all;
-    }
     const grid g = pass_of(h, 0);
     return place_rows(j, &room, &g, bytes, rows, y, true);
 }
@@ -319,17 +310,6 @@ static void piece_task(void *context, uint32_t worker, uint32_t index) {
     }
 }
 
-static uint32_t threads_for(uint64_t bytes, uint32_t asked, uint32_t count) {
-    const long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    uint64_t threads = (asked != 0U)                   ? asked
-                       : (cores >= 2L * USUAL_THREADS) ? USUAL_THREADS
-                                                       : (uint64_t)(cores + 1L) / 2U;
-    const uint64_t worth = bytes / THREAD_BYTES + 1U;
-    threads = (threads < worth) ? threads : worth;
-    threads = (threads < count) ? threads : count;
-    return (threads < PT_MOST_THREADS) ? (uint32_t)threads : PT_MOST_THREADS;
-}
-
 /* False when the file does not keep what the chunk about pieces promises, or memory runs out. Nothing is lost then. */
 static bool read_in_pieces(job *j, uint32_t asked) {
     const pt_head *h = &j->head;
@@ -340,8 +320,8 @@ static bool read_in_pieces(job *j, uint32_t asked) {
     p.count = (h->height - 1U) / h->piece_rows + 1U;
     const uint64_t rows = (h->piece_rows < h->height) ? h->piece_rows : h->height;
     const uint64_t share = sizeof(pt_inflate) + rows_room_size(h) + rows * p.line + PT_BEHIND;
-    const uint32_t threads = threads_for((uint64_t)h->height * p.line, asked, p.count);
-    const uint64_t list = (uint64_t)p.count * (sizeof *p.at + sizeof *p.adler) + sizeof *p.adler;
+    const uint32_t threads = pt_threads_for((uint64_t)h->height * p.line, asked, p.count);
+    const uint64_t list = (uint64_t)p.count * (sizeof *p.at + sizeof *p.adler);
     p.share = (size_t)((share + 63U) & ~UINT64_C(63));
     /* Each piece has a chunk, so that a small file cannot ask for much. */
     if (p.count > j->size / PT_CHUNK_HEAD || share > j->memory / threads || list > j->memory - threads * share) {
@@ -360,6 +340,10 @@ static bool read_in_pieces(job *j, uint32_t asked) {
             p.at[i] = at;
             at += (size_t)length + PT_CHUNK_HEAD + PT_CHUNK_END;
         }
+        uint32_t length = 0;
+        bool is_cut = false;
+        is_fine = is_fine && pixels_at(j, at, &length, &is_cut) && !is_cut && length == 4U && is_sound(j->file + at, 4);
+        p.whole = is_fine ? pt_number(j->file + at + PT_CHUNK_HEAD) : 0U;
     }
     pt_pool *pool = is_fine ? pt_pool_open(threads) : NULL;
     if (pool != NULL) {
@@ -372,7 +356,7 @@ static bool read_in_pieces(job *j, uint32_t asked) {
             const uint64_t count = (h->height - first < h->piece_rows) ? h->height - first : h->piece_rows;
             adler = pt_adler_join(adler, p.adler[i], count * p.line);
         }
-        is_fine = is_fine && adler == p.adler[p.count];
+        is_fine = is_fine && adler == p.whole;
     }
     free(p.memory);
     free(p.at);
