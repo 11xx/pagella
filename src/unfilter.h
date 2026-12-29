@@ -1,0 +1,41 @@
+#ifndef PT_UNFILTER_H
+#define PT_UNFILTER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum pt_filter {
+    PT_NONE = 0,
+    PT_SUB,
+    PT_UP,
+    PT_AVERAGE,
+    PT_PAETH,
+    PT_FILTERS,
+} pt_filter;
+
+/* Restores a row in place. above is the row above, or zeros. step is the bytes of a pixel, or 1 if it has fewer. */
+void pt_unfilter(pt_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step);
+
+/* Rows of 8 bits a channel, red first, that become rows in the caller's layout. */
+typedef struct pt_move {
+    uint32_t width;
+    uint32_t from_bytes, to_bytes; /* of a pixel, 3 or 4 */
+    bool is_swapped; /* blue comes first */
+    bool is_opaque; /* a fourth byte is 255 whatever the file says */
+} pt_move;
+
+/* Memory that pt_unfilter_rows needs for a width. */
+size_t pt_unfilter_room(uint32_t width);
+
+/* Whether pt_unfilter_rows works on this machine. */
+bool pt_can_unfilter_rows(void);
+
+/*
+ * Restores rows that follow each other, each behind the byte of its filter, straight into pixels. above is the finished
+ * row above in the caller's layout, or null for zeros. False when a filter does not exist.
+ */
+bool pt_unfilter_rows(const pt_move *m, const uint8_t *rows, uint32_t count, const uint8_t *above, uint8_t *pixels,
+                      size_t stride, uint8_t *room);
+
+#endif

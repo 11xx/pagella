@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
+
+Name: pngtrial
+Description: Writes and reads lossless PNG pictures, made for screens
+Version: @VERSION@
+Libs: -L${libdir} -lpngtrial
+Libs.private: -pthread -lm
+Cflags: -I${includedir}

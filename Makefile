@@ -1,0 +1,108 @@
+# The library, its tests and the installation.
+CC ?= cc
+CFLAGS ?= -O3 -g
+OUT ?= build
+PREFIX ?= $(HOME)/.local
+LIBDIR ?= $(PREFIX)/lib
+INCLUDEDIR ?= $(PREFIX)/include
+PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
+VERSION := $(shell cat VERSION)
+
+STRICT = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes \
+         -Wmissing-prototypes -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 -Wimplicit-fallthrough
+# Compilers that join a product and a sum round once and not twice, and the files would depend on that.
+FLAGS = $(STRICT) $(CFLAGS) $(WERROR) -ffp-contract=off -Iinclude -Isrc -fvisibility=hidden -pthread -MMD -MP
+SANITIZERS = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+OBJECTS = $(patsubst src/%.c,$(OUT)/src/%.o,$(wildcard src/*.c))
+LIBRARY = $(OUT)/libpngtrial.a
+
+all: $(LIBRARY)
+
+$(LIBRARY): $(OBJECTS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(OUT)/src/%.o: src/%.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) -fPIC -c $< -o $@
+
+# These compare with libpng, which the library does not need.
+$(OUT)/tests/%: tests/%.c $(LIBRARY) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) $< $(LIBRARY) -o $@ -lpng -lz -lm
+
+$(OUT)/tests/no_memory: tests/no_memory.c $(LIBRARY) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) $< $(LIBRARY) -o $@ -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -lm
+
+try: $(OUT)/tests/try $(OUT)/tests/time_read
+
+# Each test takes the number of its first case and how many follow. Another FIRST gives other cases.
+FIRST ?= 0
+RANDOM_COUNT ?= 600
+DAMAGE_COUNT ?= 300
+KINDS_COUNT ?= 1500
+test: $(OUT)/kinds.txt
+$(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
+$(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
+$(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)
+$(OUT)/%.txt: $(OUT)/tests/% always
+	@$< $(RUN) > $@.part || { cat $@.part; exit 1; }
+	@mv $@.part $@
+	@tail -n 1 $@
+
+# All builds have to pass, and to write the same files. Use it with -j.
+check: check-strict check-sanitized check-plain check-threads check-header
+	cmp $(OUT)/strict/random.txt $(OUT)/sanitized/random.txt
+	cmp $(OUT)/strict/random.txt $(OUT)/plain/random.txt
+	@echo "all checks passed"
+check-strict:
+	$(MAKE) --no-print-directory OUT=$(OUT)/strict WERROR=-Werror test
+check-sanitized:
+	$(MAKE) --no-print-directory OUT=$(OUT)/sanitized WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)' test
+check-plain:
+	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DWT_PLAIN' test
+check-threads:
+	$(MAKE) --no-print-directory OUT=$(OUT)/thread WERROR=-Werror CFLAGS='-O1 -g -fsanitize=thread' \
+	    RANDOM_COUNT=60 $(OUT)/thread/random.txt
+check-header:
+	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pngtrial.h
+
+# Lets clang's libFuzzer look for files that reach new code, for this many seconds.
+FUZZ_SECONDS ?= 600
+fuzz:
+	@mkdir -p $(OUT)/fuzz/corpus
+	clang -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -Iinclude -Isrc -pthread -fsanitize=fuzzer $(SANITIZERS) \
+	    tests/fuzz_read.c $(wildcard src/*.c) -o $(OUT)/fuzz/fuzz_read
+	$(OUT)/fuzz/fuzz_read -max_len=20000 -timeout=20 -max_total_time=$(FUZZ_SECONDS) \
+	    -artifact_prefix=$(OUT)/fuzz/ $(OUT)/fuzz/corpus
+
+TITELLUS ?= $(HOME)/code/titellus
+TITELLUS_LIB ?= $(HOME)/.cache/webp-trial/titellus/libtitellus.a
+race: $(OUT)/tests/race
+$(OUT)/tests/race: tests/race.c $(LIBRARY) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) -I$(TITELLUS)/include $< $(LIBRARY) $(TITELLUS_LIB) -o $@ -lpng -lz -lm
+
+install: $(LIBRARY) $(OUT)/pngtrial.pc
+	install -d $(DESTDIR)$(INCLUDEDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR)
+	install -m 644 include/pngtrial.h $(DESTDIR)$(INCLUDEDIR)/
+	install -m 644 $(LIBRARY) $(DESTDIR)$(LIBDIR)/
+	install -m 644 $(OUT)/pngtrial.pc $(DESTDIR)$(PKGCONFIGDIR)/
+
+$(OUT)/pngtrial.pc: pngtrial.pc.in VERSION Makefile always
+	@mkdir -p $(@D)
+	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|' \
+	    -e 's|@VERSION@|$(VERSION)|' $< > $@
+
+format:
+	clang-format -i $(wildcard include/*.h src/*.[ch] tests/*.[ch])
+
+clean:
+	rm -rf $(OUT)
+
+-include $(OBJECTS:.o=.d) $(wildcard $(OUT)/tests/*.d)
+.SECONDARY:
+
+.PHONY: all try test check check-strict check-sanitized check-plain check-threads check-header fuzz race install \
+    format clean always
