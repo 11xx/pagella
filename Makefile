@@ -79,12 +79,12 @@ fuzz:
 	$(OUT)/fuzz/fuzz_read -max_len=20000 -timeout=20 -max_total_time=$(FUZZ_SECONDS) \
 	    -artifact_prefix=$(OUT)/fuzz/ $(OUT)/fuzz/corpus
 
-TITELLUS ?= $(HOME)/code/titellus
-TITELLUS_LIB ?= $(HOME)/.cache/webp-trial/titellus/libtitellus.a
+# Needs the plug-ins that titellus's benchmark builds.
+TITELLUS ?= ../titellus
 race: $(OUT)/tests/race
 $(OUT)/tests/race: tests/race.c $(LIBRARY) Makefile
 	@mkdir -p $(@D)
-	$(CC) $(FLAGS) -I$(TITELLUS)/include $< $(LIBRARY) $(TITELLUS_LIB) -o $@ -lpng -lz -lm
+	$(CC) $(FLAGS) -D_GNU_SOURCE -I$(TITELLUS)/bench $< $(LIBRARY) -o $@ -lpng -lm
 
 install: $(LIBRARY) $(OUT)/pngtrial.pc
 	install -d $(DESTDIR)$(INCLUDEDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR)

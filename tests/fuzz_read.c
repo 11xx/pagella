@@ -25,10 +25,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     uint8_t *other = malloc(size);
     CHECK(other != NULL);
     memcpy(other, data, size);
-    for (size_t i = 0; i + 4U <= size; ++i) {
-        if (memcmp(other + i, "piEC", 4) == 0) {
-            memcpy(other + i, "piEX", 4);
+    for (size_t at = 8; size - at >= 12U && memcmp(other + at + 4U, "IDAT", 4) != 0;) {
+        if (memcmp(other + at + 4U, "piEC", 4) == 0) {
+            other[at + 7U] = 'X';
         }
+        const size_t length = (size_t)other[at] << 24U | (size_t)other[at + 1U] << 16U | (size_t)other[at + 2U] << 8U |
+                              (size_t)other[at + 3U];
+        at = (length < size - at - 12U) ? at + length + 12U : size;
     }
     uint8_t *c = NULL;
     const pngtrial_status third = pngtrial_read_new(other, size, &options, PNGTRIAL_RGBA, &c, NULL);

@@ -48,13 +48,17 @@ static void place_mapped(const pt_form *f, const uint8_t *row, uint32_t width, u
     const uint32_t bits = f->head->bits;
     const uint32_t mask = (1U << bits) - 1U;
     const uint32_t bytes = f->to_bytes;
+    uint32_t x = 0;
     if (bits == 8U && bytes == 4U) {
-        for (uint32_t x = 0; x < width; ++x) {
+        for (; x < width; ++x) {
             memcpy(to + (size_t)x * 4U, &f->map[row[x]], 4);
         }
-        return;
+    } else if (bits == 8U) { /* a byte too many, but for the last pixel */
+        for (; x + 1U < width; ++x) {
+            memcpy(to + (size_t)x * 3U, &f->map[row[x]], 4);
+        }
     }
-    for (uint32_t x = 0; x < width; ++x) {
+    for (; x < width; ++x) {
         const uint64_t bit = (uint64_t)x * bits;
         const uint32_t value = (uint32_t)row[bit / 8U] >> (8U - bits - (uint32_t)(bit & 7U)) & mask;
         memcpy(to + (size_t)x * bytes, &f->map[value], bytes);

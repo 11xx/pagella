@@ -214,7 +214,8 @@ static pngtrial_status write_file(job *j, uint32_t asked) {
     const size_t rows = PIECE_BYTES / j->line;
     j->piece_rows = (rows == 0U) ? 1U : (rows < height) ? (uint32_t)rows : height;
     j->count = (height - 1U) / j->piece_rows + 1U;
-    j->share = (lines_room(j) + coded_room(j) + j->plan.row_bytes + PT_DEFLATE_AROUND + 63U) & ~(size_t)63U;
+    const size_t row = (j->plan.row_bytes > j->plan.picture->width) ? j->plan.row_bytes : j->plan.picture->width;
+    j->share = (lines_room(j) + coded_room(j) + row + PT_DEFLATE_AROUND + 63U) & ~(size_t)63U;
     const uint32_t threads = pt_threads_for((uint64_t)height * j->line, asked, j->count);
     j->room = HEAD_ROOM + coded_room(j);
     j->file = malloc(j->room);

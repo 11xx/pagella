@@ -30,7 +30,8 @@ void pt_plan_make(pt_plan *plan, const pngtrial_picture *picture);
 
 /*
  * Turns rows into those of the file, each behind the byte of its filter. The first one is filtered as if nothing were
- * above it. room is for one row, and like lines it has 64 bytes to spare behind.
+ * above it. room is for one row, or a byte
+ * for each pixel if that is more, and like lines it has 64 bytes to spare behind.
  */
 void pt_rows_filter(const pt_plan *plan, uint32_t y, uint32_t count, uint8_t *lines, uint8_t *room);
 

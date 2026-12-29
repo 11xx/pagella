@@ -39,29 +39,62 @@ static inline uint32_t load_pixel(const uint8_t *p, uint32_t bytes, uint32_t alw
     return v | always;
 }
 
-/* Lists the colours as they stand in memory. False when there are too many. */
+/* How many pixels from p on equal the one before p, as far as that is quick to tell. */
+static inline uint32_t equal_pixels(const uint8_t *p, uint32_t most, uint32_t bytes) {
+    uint32_t n = 0;
+#if PT_X86
+    const uint32_t each = 16U / bytes;
+    for (; n + 16U <= most; n += each) {
+        const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(p + (size_t)n * bytes));
+        const __m128i b = _mm_loadu_si128((const __m128i *)(const void *)(p + ((size_t)n * bytes) - bytes));
+        const uint32_t differs = ~(uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) & 0xFFFFU;
+        if (differs != 0U) {
+            return n + (uint32_t)__builtin_ctz(differs) / bytes;
+        }
+    }
+#else
+    (void)p, (void)most, (void)bytes;
+#endif
+    return n;
+}
+
+/* Adds the colours of a row, as they stand in memory. False when there are too many. */
+static inline __attribute__((always_inline)) bool list_row(pt_plan *l, const uint8_t *row, uint32_t always,
+                                                           uint32_t bytes) {
+    const uint32_t width = l->picture->width;
+    uint32_t last = ~load_pixel(row, bytes, always);
+    for (uint32_t x = 0; x < width; ++x) {
+        const uint32_t v = load_pixel(row + (size_t)x * bytes, bytes, always);
+        if (v == last) {
+            x += equal_pixels(row + ((size_t)x + 1U) * bytes, width - x - 1U, bytes);
+            continue;
+        }
+        last = v;
+        const uint32_t h = find_place(l, v);
+        if (l->place[h] != 0U) {
+            continue;
+        }
+        if (l->colour_count == MOST_COLOURS) {
+            return false;
+        }
+        l->colours[l->colour_count++] = v;
+        l->key[h] = v;
+        l->place[h] = 1;
+    }
+    return true;
+}
+
 static bool list_colours(pt_plan *l, uint32_t always) {
     const pngtrial_picture *a = l->picture;
     const uint32_t bytes = bytes_of(a->layout);
-    uint32_t last = ~load_pixel(a->pixels, bytes, always);
     for (uint32_t y = 0; y < a->height; ++y) {
         const uint8_t *row = a->pixels + y * a->stride;
-        for (uint32_t x = 0; x < a->width; ++x) {
-            const uint32_t v = load_pixel(row + (size_t)x * bytes, bytes, always);
-            if (v == last) {
-                continue;
-            }
-            last = v;
-            const uint32_t h = find_place(l, v);
-            if (l->place[h] != 0U) {
-                continue;
-            }
-            if (l->colour_count == MOST_COLOURS) {
-                return false;
-            }
-            l->colours[l->colour_count++] = v;
-            l->key[h] = v;
-            l->place[h] = 1;
+        /* Whole rows often repeat. */
+        if (y > 0U && memcmp(row, row - a->stride, (size_t)a->width * bytes) == 0) {
+            continue;
+        }
+        if (!((bytes == 3U) ? list_row(l, row, always, 3) : list_row(l, row, always, 4))) {
+            return false;
         }
     }
     return true;
@@ -133,28 +166,64 @@ void pt_plan_make(pt_plan *l, const pngtrial_picture *picture) {
     l->row_bytes = (size_t)picture->width * l->step;
 }
 
-static void index_row(const pt_plan *l, const uint8_t *from, uint8_t *to) {
+static inline __attribute__((always_inline)) void index_with(const pt_plan *l, const uint8_t *from, uint8_t *to,
+                                                             uint32_t bytes) {
     const uint32_t width = l->picture->width;
-    const uint32_t bytes = bytes_of(l->picture->layout);
     const bool may_have_alpha = l->picture->layout == PNGTRIAL_RGBA || l->picture->layout == PNGTRIAL_BGRA;
     const uint32_t always = may_have_alpha ? 0U : 0xFF000000U;
     uint32_t last = ~load_pixel(from, bytes, always);
     uint32_t index = 0;
-    if (l->bits < 8U) {
-        memset(to, 0, l->row_bytes);
-    }
     for (uint32_t x = 0; x < width; ++x) {
         const uint32_t v = load_pixel(from + (size_t)x * bytes, bytes, always);
-        if (v != last) {
-            last = v;
-            index = l->place[find_place(l, v)] - 1U;
+        if (v == last) {
+            const uint32_t more = equal_pixels(from + ((size_t)x + 1U) * bytes, width - x - 1U, bytes);
+            memset(to + x, (int)index, (size_t)more + 1U);
+            x += more;
+            continue;
         }
-        if (l->bits == 8U) {
-            to[x] = (uint8_t)index;
+        last = v;
+        index = l->place[find_place(l, v)] - 1U;
+        to[x] = (uint8_t)index;
+    }
+}
+
+/* Puts samples of few bits together, the first one at the top of a byte. */
+static void pack_bits(uint8_t *row, uint32_t width, uint32_t bits) {
+    const uint32_t each = 8U / bits;
+    for (uint32_t x = 0; x < width; x += each) {
+        uint32_t byte = 0;
+        for (uint32_t k = 0; k < each; ++k) {
+            byte = byte << bits | ((x + k < width) ? row[x + k] : 0U);
+        }
+        row[x / each] = (uint8_t)byte;
+    }
+}
+
+/* room is for a row of indices, which may be longer than that of the file. */
+static void index_row(const pt_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
+    const uint32_t width = l->picture->width;
+    const uint32_t bytes = bytes_of(l->picture->layout);
+    if (l->kind == PT_GREY) {
+        if (bytes == 3U) {
+            for (uint32_t x = 0; x < width; ++x) {
+                to[x] = from[(size_t)x * 3U];
+            }
         } else {
-            const uint64_t bit = (uint64_t)x * l->bits;
-            to[bit / 8U] |= (uint8_t)(index << (8U - l->bits - (uint32_t)(bit & 7U)));
+            for (uint32_t x = 0; x < width; ++x) {
+                to[x] = from[(size_t)x * 4U];
+            }
         }
+        return;
+    }
+    uint8_t *indices = (l->bits == 8U) ? to : room;
+    if (bytes == 3U) {
+        index_with(l, from, indices, 3);
+    } else {
+        index_with(l, from, indices, 4);
+    }
+    if (l->bits != 8U) {
+        pack_bits(room, width, l->bits);
+        memcpy(to, room, l->row_bytes);
     }
 }
 
@@ -396,7 +465,7 @@ void pt_rows_filter(const pt_plan *l, uint32_t y, uint32_t count, uint8_t *lines
         uint8_t *to = lines + i * (l->row_bytes + 1U);
         to[0] = PT_NONE;
         if (l->colour_count != 0U && l->kind != PT_RGB && l->kind != PT_RGBA) {
-            index_row(l, from, to + 1);
+            index_row(l, from, to + 1, room);
         } else {
             pack_row(l, from, to + 1);
         }
