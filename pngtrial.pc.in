@@ -4,7 +4,7 @@ libdir=@LIBDIR@
 includedir=@INCLUDEDIR@
 
 Name: pngtrial
-Description: Writes and reads lossless PNG pictures, made for screens
+Description: Writes and reads PNG pictures quickly
 Version: @VERSION@
 Libs: -L${libdir} -lpngtrial
 Libs.private: -pthread -lm
