@@ -4,7 +4,7 @@
 
 #include "cpu.h"
 
-#if PT_X86
+#if PAG_X86
 #include <immintrin.h>
 #endif
 
@@ -54,20 +54,20 @@ static uint32_t crc_by_tables(uint32_t crc, const uint8_t *p, size_t size) {
     return crc_slowly(crc, p, size);
 }
 
-#if PT_X86
-#define PT_FOLD __attribute__((target("sse4.1,pclmul")))
+#if PAG_X86
+#define PAG_FOLD __attribute__((target("sse4.1,pclmul")))
 
 /* Moves 128 bits of a message further along it, by as much as the two factors stand for. */
-static PT_FOLD inline __m128i fold(__m128i x, __m128i factors) {
+static PAG_FOLD inline __m128i fold(__m128i x, __m128i factors) {
     return _mm_xor_si128(_mm_clmulepi64_si128(x, factors, 0x00), _mm_clmulepi64_si128(x, factors, 0x11));
 }
 
-static PT_FOLD inline __m128i load(const uint8_t *p) {
+static PAG_FOLD inline __m128i load(const uint8_t *p) {
     return _mm_loadu_si128((const __m128i *)(const void *)p);
 }
 
 /* For 64 bytes or more. The factors are powers of x modulo the polynomial: 512 bits ahead, and 128. */
-static PT_FOLD uint32_t crc_quickly(uint32_t crc, const uint8_t *p, size_t size) {
+static PAG_FOLD uint32_t crc_quickly(uint32_t crc, const uint8_t *p, size_t size) {
     const __m128i far = _mm_set_epi64x(0x1C6E41596, 0x154442BD4);
     const __m128i near = _mm_set_epi64x(0x0CCAA009E, 0x1751997D0);
     __m128i x[4];
@@ -94,9 +94,9 @@ static PT_FOLD uint32_t crc_quickly(uint32_t crc, const uint8_t *p, size_t size)
 }
 #endif
 
-uint32_t pt_crc(uint32_t crc, const uint8_t *data, size_t size) {
+uint32_t pag_crc(uint32_t crc, const uint8_t *data, size_t size) {
     crc = ~crc;
-#if PT_X86
+#if PAG_X86
     if (size >= 64U && __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("pclmul")) {
         return ~crc_quickly(crc, data, size);
     }
@@ -104,9 +104,9 @@ uint32_t pt_crc(uint32_t crc, const uint8_t *data, size_t size) {
     return ~((size >= 4096U) ? crc_by_tables(crc, data, size) : crc_slowly(crc, data, size));
 }
 
-#if PT_X86
+#if PAG_X86
 /* Whole steps of 32 bytes, at most RUN bytes. */
-static PT_AVX2 void add_quickly(uint32_t *low, uint32_t *high, const uint8_t *p, size_t size) {
+static PAG_AVX2 void add_quickly(uint32_t *low, uint32_t *high, const uint8_t *p, size_t size) {
     const __m256i weights = _mm256_setr_epi8(32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14,
                                              13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
     const __m256i zero = _mm256_setzero_si256();
@@ -142,14 +142,14 @@ static void add_slowly(uint32_t *low, uint32_t *high, const uint8_t *p, size_t s
     }
 }
 
-uint32_t pt_adler(uint32_t adler, const uint8_t *data, size_t size) {
+uint32_t pag_adler(uint32_t adler, const uint8_t *data, size_t size) {
     uint32_t low = adler & 0xFFFFU;
     uint32_t high = adler >> 16U;
     while (size > 0U) {
         const size_t part = (size < RUN) ? size : RUN;
         size_t done = 0;
-#if PT_X86
-        if (pt_cpu_has_avx2()) {
+#if PAG_X86
+        if (pag_cpu_has_avx2()) {
             done = part & ~(size_t)31U;
             add_quickly(&low, &high, data, done);
             high %= BASE;
@@ -164,7 +164,7 @@ uint32_t pt_adler(uint32_t adler, const uint8_t *data, size_t size) {
     return high << 16U | low;
 }
 
-uint32_t pt_adler_join(uint32_t first, uint32_t second, uint64_t size) {
+uint32_t pag_adler_join(uint32_t first, uint32_t second, uint64_t size) {
     const uint64_t low = first & 0xFFFFU;
     const uint64_t high = (first >> 16U) + (second >> 16U) + size % BASE * (low + BASE - 1U);
     return (uint32_t)((low + (second & 0xFFFFU) + BASE - 1U) % BASE) | (uint32_t)(high % BASE) << 16U;

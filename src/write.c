@@ -1,4 +1,4 @@
-#include "pngtrial.h"
+#include "pagella.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -27,12 +27,12 @@ typedef struct piece {
 } piece;
 
 typedef struct job {
-    pt_plan plan;
+    pag_plan plan;
     uint32_t piece_rows, count;
     size_t line; /* bytes of a row and its filter */
     uint8_t *memory; /* for each thread its share of it */
     size_t share;
-    pt_deflate *coders[PT_MOST_THREADS];
+    pag_deflate *coders[PAG_MOST_THREADS];
     uint32_t *adlers; /* of each piece */
     pthread_mutex_t lock; /* guards the rest */
     piece *waiting; /* for each piece */
@@ -53,12 +53,12 @@ static void store_number(uint8_t *p, uint32_t v) {
 static size_t end_chunk(uint8_t *chunk, const char *name, size_t length) {
     store_number(chunk, (uint32_t)length);
     memcpy(chunk + 4, name, 4);
-    store_number(chunk + PT_CHUNK_HEAD + length, pt_crc(0, chunk + 4, length + 4U));
-    return length + PT_CHUNK_HEAD + PT_CHUNK_END;
+    store_number(chunk + PAG_CHUNK_HEAD + length, pag_crc(0, chunk + 4, length + 4U));
+    return length + PAG_CHUNK_HEAD + PAG_CHUNK_END;
 }
 
-static size_t write_colours(const pt_plan *l, uint8_t *to) {
-    uint8_t *p = to + PT_CHUNK_HEAD;
+static size_t write_colours(const pag_plan *l, uint8_t *to) {
+    uint8_t *p = to + PAG_CHUNK_HEAD;
     uint32_t clear = 0; /* those that have an alpha stand in front */
     for (uint32_t i = 0; i < l->colour_count; ++i) {
         const uint32_t c = l->colours[i];
@@ -69,7 +69,7 @@ static size_t write_colours(const pt_plan *l, uint8_t *to) {
     }
     size_t size = end_chunk(to, "PLTE", (size_t)l->colour_count * 3U);
     if (clear != 0U) {
-        p = to + size + PT_CHUNK_HEAD;
+        p = to + size + PAG_CHUNK_HEAD;
         for (uint32_t i = 0; i < clear; ++i) {
             p[i] = (uint8_t)(l->colours[i] >> 24U);
         }
@@ -79,23 +79,23 @@ static size_t write_colours(const pt_plan *l, uint8_t *to) {
 }
 
 static void write_head(job *j) {
-    static const uint8_t signature[PT_SIGNATURE] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
-    const pt_plan *l = &j->plan;
+    static const uint8_t signature[PAG_SIGNATURE] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    const pag_plan *l = &j->plan;
     uint8_t *to = j->file;
-    memcpy(to, signature, PT_SIGNATURE);
-    to += PT_SIGNATURE;
-    uint8_t *p = to + PT_CHUNK_HEAD;
+    memcpy(to, signature, PAG_SIGNATURE);
+    to += PAG_SIGNATURE;
+    uint8_t *p = to + PAG_CHUNK_HEAD;
     store_number(p, l->picture->width);
     store_number(p + 4, l->picture->height);
     const uint8_t rest[5] = {(uint8_t)l->bits, (uint8_t)l->kind, 0, 0, 0};
     memcpy(p + 8, rest, sizeof rest);
     to += end_chunk(to, "IHDR", 13);
-    if (l->kind == PT_INDEXED) {
+    if (l->kind == PAG_INDEXED) {
         to += write_colours(l, to);
     }
     if (j->count > 1U) {
-        store_number(to + PT_CHUNK_HEAD, j->piece_rows);
-        to += end_chunk(to, PT_PIECES_NAME, 4);
+        store_number(to + PAG_CHUNK_HEAD, j->piece_rows);
+        to += end_chunk(to, PAG_PIECES_NAME, 4);
     }
     j->size = (size_t)(to - j->file);
 }
@@ -140,11 +140,11 @@ static void hand_over(job *j, uint32_t index, const uint8_t *bytes, size_t size)
 }
 
 static size_t lines_room(const job *j) {
-    return PT_DEFLATE_AROUND + j->piece_rows * j->line + PT_DEFLATE_AROUND;
+    return PAG_DEFLATE_AROUND + j->piece_rows * j->line + PAG_DEFLATE_AROUND;
 }
 
 static size_t coded_room(const job *j) {
-    return PT_CHUNK_HEAD + ZLIB_HEAD + pt_deflate_bound(j->piece_rows * j->line) + PT_CHUNK_END;
+    return PAG_CHUNK_HEAD + ZLIB_HEAD + pag_deflate_bound(j->piece_rows * j->line) + PAG_CHUNK_END;
 }
 
 static void piece_task(void *context, uint32_t worker, uint32_t index) {
@@ -152,28 +152,28 @@ static void piece_task(void *context, uint32_t worker, uint32_t index) {
     const bool is_last = index + 1U == j->count;
     const uint32_t y = index * j->piece_rows;
     const uint32_t rows = is_last ? j->plan.picture->height - y : j->piece_rows;
-    uint8_t *bytes = j->memory + worker * j->share + PT_DEFLATE_AROUND;
-    uint8_t *chunk = bytes - PT_DEFLATE_AROUND + lines_room(j);
+    uint8_t *bytes = j->memory + worker * j->share + PAG_DEFLATE_AROUND;
+    uint8_t *chunk = bytes - PAG_DEFLATE_AROUND + lines_room(j);
     uint8_t *row = chunk + coded_room(j);
-    pt_rows_filter(&j->plan, y, rows, bytes, row);
-    uint8_t *to = chunk + PT_CHUNK_HEAD;
+    pag_rows_filter(&j->plan, y, rows, bytes, row);
+    uint8_t *to = chunk + PAG_CHUNK_HEAD;
     if (index == 0U) { /* a window of 32 KiB, coded quickly */
         *to++ = 0x78;
         *to++ = 0x01;
     }
-    const pt_lines lines = {.bytes = bytes, .size = rows * j->line, .line = j->line, .step = j->plan.step};
-    to += pt_deflate_piece(j->coders[worker], &lines, is_last, to);
-    j->adlers[index] = pt_adler(1, bytes, lines.size);
+    const pag_lines lines = {.bytes = bytes, .size = rows * j->line, .line = j->line, .step = j->plan.step};
+    to += pag_deflate_piece(j->coders[worker], &lines, is_last, to);
+    j->adlers[index] = pag_adler(1, bytes, lines.size);
     if (j->count == 1U) {
         store_number(to, j->adlers[0]);
         to += ADLER;
     }
-    hand_over(j, index, chunk, end_chunk(chunk, "IDAT", (size_t)(to - chunk) - PT_CHUNK_HEAD));
+    hand_over(j, index, chunk, end_chunk(chunk, "IDAT", (size_t)(to - chunk) - PAG_CHUNK_HEAD));
 }
 
 /* The checksum of all pieces, in a chunk of its own so that none of them has to wait, and the end. */
 static bool write_end(job *j) {
-    uint8_t end[PT_CHUNK_HEAD + ADLER + PT_CHUNK_END + PT_CHUNK_HEAD + PT_CHUNK_END];
+    uint8_t end[PAG_CHUNK_HEAD + ADLER + PAG_CHUNK_END + PAG_CHUNK_HEAD + PAG_CHUNK_END];
     size_t size = 0;
     if (j->count > 1U) {
         uint32_t adler = 1;
@@ -181,9 +181,9 @@ static bool write_end(job *j) {
             const uint32_t y = i * j->piece_rows;
             const uint32_t left = j->plan.picture->height - y;
             const uint32_t rows = (left < j->piece_rows) ? left : j->piece_rows;
-            adler = pt_adler_join(adler, j->adlers[i], (uint64_t)rows * j->line);
+            adler = pag_adler_join(adler, j->adlers[i], (uint64_t)rows * j->line);
         }
-        store_number(end + PT_CHUNK_HEAD, adler);
+        store_number(end + PAG_CHUNK_HEAD, adler);
         size = end_chunk(end, "IDAT", ADLER);
     }
     size += end_chunk(end + size, "IEND", 0);
@@ -191,32 +191,32 @@ static bool write_end(job *j) {
 }
 
 static bool write_pieces(job *j, uint32_t threads) {
-    pt_pool *pool = pt_pool_open(threads);
+    pag_pool *pool = pag_pool_open(threads);
     bool is_fine = pool != NULL;
-    for (uint32_t i = 0; is_fine && i < pt_pool_threads(pool); ++i) {
-        j->coders[i] = pt_deflate_new(j->piece_rows * j->line);
+    for (uint32_t i = 0; is_fine && i < pag_pool_threads(pool); ++i) {
+        j->coders[i] = pag_deflate_new(j->piece_rows * j->line);
         is_fine = j->coders[i] != NULL;
     }
     if (is_fine) {
         write_head(j);
-        pt_pool_run(pool, j->count, piece_task, j);
+        pag_pool_run(pool, j->count, piece_task, j);
     }
-    pt_pool_close(pool);
+    pag_pool_close(pool);
     for (uint32_t i = 0; i < threads; ++i) {
-        pt_deflate_free(j->coders[i]);
+        pag_deflate_free(j->coders[i]);
     }
     return is_fine && !j->has_failed && write_end(j);
 }
 
-static pngtrial_status write_file(job *j, uint32_t asked) {
+static pagella_status write_file(job *j, uint32_t asked) {
     const uint32_t height = j->plan.picture->height;
     j->line = j->plan.row_bytes + 1U;
     const size_t rows = PIECE_BYTES / j->line;
     j->piece_rows = (rows == 0U) ? 1U : (rows < height) ? (uint32_t)rows : height;
     j->count = (height - 1U) / j->piece_rows + 1U;
     const size_t row = (j->plan.row_bytes > j->plan.picture->width) ? j->plan.row_bytes : j->plan.picture->width;
-    j->share = (lines_room(j) + coded_room(j) + row + PT_DEFLATE_AROUND + 63U) & ~(size_t)63U;
-    const uint32_t threads = pt_threads_for((uint64_t)height * j->line, asked, j->count);
+    j->share = (lines_room(j) + coded_room(j) + row + PAG_DEFLATE_AROUND + 63U) & ~(size_t)63U;
+    const uint32_t threads = pag_threads_for((uint64_t)height * j->line, asked, j->count);
     j->room = HEAD_ROOM + coded_room(j);
     j->file = malloc(j->room);
     j->memory = malloc(threads * j->share);
@@ -224,7 +224,7 @@ static pngtrial_status write_file(job *j, uint32_t asked) {
     j->adlers = malloc(j->count * sizeof *j->adlers);
     const bool is_fine = j->file != NULL && j->memory != NULL && j->waiting != NULL && j->adlers != NULL;
     if (is_fine) {
-        memset(j->memory, 0, PT_DEFLATE_AROUND);
+        memset(j->memory, 0, PAG_DEFLATE_AROUND);
     }
     const bool is_written = is_fine && write_pieces(j, threads);
     for (uint32_t i = 0; j->waiting != NULL && i < j->count; ++i) {
@@ -233,31 +233,31 @@ static pngtrial_status write_file(job *j, uint32_t asked) {
     free(j->adlers);
     free(j->waiting);
     free(j->memory);
-    return is_written ? PNGTRIAL_OK : PNGTRIAL_NO_MEMORY;
+    return is_written ? PAGELLA_OK : PAGELLA_NO_MEMORY;
 }
 
-pngtrial_status pngtrial_write(const pngtrial_picture *picture, const pngtrial_options *options, uint8_t **file,
-                               size_t *size) {
+pagella_status pagella_write(const pagella_picture *picture, const pagella_options *options, uint8_t **file,
+                             size_t *size) {
     if (picture == NULL || file == NULL || size == NULL || picture->pixels == NULL || picture->width == 0U ||
-        picture->height == 0U || (unsigned)picture->layout > PNGTRIAL_BGR) {
-        return PNGTRIAL_BAD_ARGUMENT;
+        picture->height == 0U || (unsigned)picture->layout > PAGELLA_BGR) {
+        return PAGELLA_BAD_ARGUMENT;
     }
-    const uint32_t bytes = (picture->layout == PNGTRIAL_RGB || picture->layout == PNGTRIAL_BGR) ? 3U : 4U;
+    const uint32_t bytes = (picture->layout == PAGELLA_RGB || picture->layout == PAGELLA_BGR) ? 3U : 4U;
     if (picture->stride / bytes < picture->width) {
-        return PNGTRIAL_BAD_ARGUMENT;
+        return PAGELLA_BAD_ARGUMENT;
     }
     if (picture->width > MOST_SIDE / 8 || picture->height > MOST_SIDE) {
-        return PNGTRIAL_TOO_LARGE;
+        return PAGELLA_TOO_LARGE;
     }
     job *j = calloc(1, sizeof *j);
     if (j == NULL) {
-        return PNGTRIAL_NO_MEMORY;
+        return PAGELLA_NO_MEMORY;
     }
-    pt_plan_make(&j->plan, picture);
+    pag_plan_make(&j->plan, picture);
     pthread_mutex_init(&j->lock, NULL);
-    const pngtrial_status status = write_file(j, (options != NULL) ? options->threads : 0U);
+    const pagella_status status = write_file(j, (options != NULL) ? options->threads : 0U);
     pthread_mutex_destroy(&j->lock);
-    if (status == PNGTRIAL_OK) {
+    if (status == PAGELLA_OK) {
         uint8_t *shorter = realloc(j->file, j->size);
         *file = (shorter != NULL) ? shorter : j->file;
         *size = j->size;

@@ -1,4 +1,4 @@
-# pngtrial
+# pagella
 
 Public-domain C11 library that writes and reads PNG, with no dependencies beyond libc and threads.
 

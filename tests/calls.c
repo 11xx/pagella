@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "check.h"
-#include "pngtrial.h"
+#include "pagella.h"
 
 enum {
     WIDTH = 70,
@@ -17,54 +17,54 @@ static void write_calls(void) {
     uint8_t *const before = pixels;
     uint8_t *file = before;
     size_t size = 7;
-    const pngtrial_picture good = {
-        .pixels = pixels, .stride = (size_t)WIDTH * 4U, .width = WIDTH, .height = HEIGHT, .layout = PNGTRIAL_RGBA};
-    pngtrial_picture p = good;
+    const pagella_picture good = {
+        .pixels = pixels, .stride = (size_t)WIDTH * 4U, .width = WIDTH, .height = HEIGHT, .layout = PAGELLA_RGBA};
+    pagella_picture p = good;
     p.width = 0;
-    CHECK(pngtrial_write(&p, NULL, &file, &size) == PNGTRIAL_BAD_ARGUMENT);
+    CHECK(pagella_write(&p, NULL, &file, &size) == PAGELLA_BAD_ARGUMENT);
     p = good;
     p.height = 0;
-    CHECK(pngtrial_write(&p, NULL, &file, &size) == PNGTRIAL_BAD_ARGUMENT);
+    CHECK(pagella_write(&p, NULL, &file, &size) == PAGELLA_BAD_ARGUMENT);
     p = good;
     p.stride -= 1U;
-    CHECK(pngtrial_write(&p, NULL, &file, &size) == PNGTRIAL_BAD_ARGUMENT);
+    CHECK(pagella_write(&p, NULL, &file, &size) == PAGELLA_BAD_ARGUMENT);
     p = good;
     p.pixels = NULL;
-    CHECK(pngtrial_write(&p, NULL, &file, &size) == PNGTRIAL_BAD_ARGUMENT);
+    CHECK(pagella_write(&p, NULL, &file, &size) == PAGELLA_BAD_ARGUMENT);
     p = good;
-    p.layout = (pngtrial_layout)99;
-    CHECK(pngtrial_write(&p, NULL, &file, &size) == PNGTRIAL_BAD_ARGUMENT);
+    p.layout = (pagella_layout)99;
+    CHECK(pagella_write(&p, NULL, &file, &size) == PAGELLA_BAD_ARGUMENT);
     p = good;
     p.height = 0x80000000U;
-    CHECK(pngtrial_write(&p, NULL, &file, &size) == PNGTRIAL_TOO_LARGE);
+    CHECK(pagella_write(&p, NULL, &file, &size) == PAGELLA_TOO_LARGE);
     CHECK(file == before && size == 7U);
 }
 
 static void read_calls(void) {
-    const pngtrial_picture picture = {
-        .pixels = pixels, .stride = (size_t)WIDTH * 4U, .width = WIDTH, .height = HEIGHT, .layout = PNGTRIAL_RGBA};
+    const pagella_picture picture = {
+        .pixels = pixels, .stride = (size_t)WIDTH * 4U, .width = WIDTH, .height = HEIGHT, .layout = PAGELLA_RGBA};
     uint8_t *file = NULL;
     size_t size = 0;
-    CHECK(pngtrial_write(&picture, NULL, &file, &size) == PNGTRIAL_OK);
-    pngtrial_info info;
-    CHECK(pngtrial_read_info(file, size, &info) == PNGTRIAL_OK);
+    CHECK(pagella_write(&picture, NULL, &file, &size) == PAGELLA_OK);
+    pagella_info info;
+    CHECK(pagella_read_info(file, size, &info) == PAGELLA_OK);
     CHECK(info.width == WIDTH && info.height == HEIGHT && info.bits == 8U && info.has_alpha && !info.has_colours);
     static uint8_t back[sizeof pixels];
     const size_t stride = (size_t)WIDTH * 4U;
-    CHECK(pngtrial_read(file, size, NULL, PNGTRIAL_RGBA, back, stride - 1U) == PNGTRIAL_BAD_ARGUMENT);
-    CHECK(pngtrial_read(file, size, NULL, (pngtrial_layout)99, back, stride) == PNGTRIAL_BAD_ARGUMENT);
-    CHECK(pngtrial_read(file, size, NULL, PNGTRIAL_RGBA, back, stride) == PNGTRIAL_OK);
+    CHECK(pagella_read(file, size, NULL, PAGELLA_RGBA, back, stride - 1U) == PAGELLA_BAD_ARGUMENT);
+    CHECK(pagella_read(file, size, NULL, (pagella_layout)99, back, stride) == PAGELLA_BAD_ARGUMENT);
+    CHECK(pagella_read(file, size, NULL, PAGELLA_RGBA, back, stride) == PAGELLA_OK);
     CHECK(memcmp(back, pixels, sizeof back) == 0);
     for (size_t cut = 0; cut < size; ++cut) {
-        const pngtrial_status status = pngtrial_read(file, cut, NULL, PNGTRIAL_RGBA, back, stride);
+        const pagella_status status = pagella_read(file, cut, NULL, PAGELLA_RGBA, back, stride);
         /* Behind the last pixel stand only the checksum of their chunk and the chunk for the end. */
-        CHECK(status == ((cut + 16U < size) ? PNGTRIAL_CUT_OFF : PNGTRIAL_OK));
+        CHECK(status == ((cut + 16U < size) ? PAGELLA_CUT_OFF : PAGELLA_OK));
     }
     uint8_t *made = NULL;
     file[0] = 'X';
-    CHECK(pngtrial_read_new(file, size, NULL, PNGTRIAL_RGBA, &made, NULL) == PNGTRIAL_NOT_PNG && made == NULL);
-    pngtrial_free(file);
-    pngtrial_free(NULL);
+    CHECK(pagella_read_new(file, size, NULL, PAGELLA_RGBA, &made, NULL) == PAGELLA_NOT_PNG && made == NULL);
+    pagella_free(file);
+    pagella_free(NULL);
 }
 
 int main(void) {

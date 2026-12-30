@@ -4,7 +4,7 @@
 
 #include "cpu.h"
 
-#if PT_X86
+#if PAG_X86
 #include <immintrin.h>
 #endif
 
@@ -21,20 +21,20 @@ static inline uint8_t paeth(uint8_t left, uint8_t up, uint8_t corner) {
     return (to_left <= to_up && to_left <= to_corner) ? left : (to_up <= to_corner) ? up : corner;
 }
 
-void pt_unfilter(pt_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step) {
+void pag_unfilter(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step) {
     const size_t first = (size < step) ? size : step; /* bytes with nothing to the left */
     switch (filter) {
-    case PT_SUB:
+    case PAG_SUB:
         for (size_t i = first; i < size; ++i) {
             row[i] = (uint8_t)(row[i] + row[i - step]);
         }
         break;
-    case PT_UP:
+    case PAG_UP:
         for (size_t i = 0; i < size; ++i) {
             row[i] = (uint8_t)(row[i] + above[i]);
         }
         break;
-    case PT_AVERAGE:
+    case PAG_AVERAGE:
         for (size_t i = 0; i < first; ++i) {
             row[i] = (uint8_t)(row[i] + (above[i] >> 1U));
         }
@@ -42,7 +42,7 @@ void pt_unfilter(pt_filter filter, uint8_t *row, const uint8_t *above, size_t si
             row[i] = (uint8_t)(row[i] + ((row[i - step] + above[i]) >> 1U));
         }
         break;
-    case PT_PAETH:
+    case PAG_PAETH:
         for (size_t i = 0; i < first; ++i) {
             row[i] = (uint8_t)(row[i] + above[i]);
         }
@@ -50,29 +50,29 @@ void pt_unfilter(pt_filter filter, uint8_t *row, const uint8_t *above, size_t si
             row[i] = (uint8_t)(row[i] + paeth(row[i - step], above[i], above[i - step]));
         }
         break;
-    case PT_NONE:
-    case PT_FILTERS:
+    case PAG_NONE:
+    case PAG_FILTERS:
         break;
     }
 }
 
-size_t pt_unfilter_room(uint32_t width) {
+size_t pag_unfilter_room(uint32_t width) {
     return (size_t)width * 4U * 2U + 2U; /* rows of zeros, and rows that nobody wants */
 }
 
-bool pt_can_unfilter_rows(void) {
-    return pt_cpu_has_avx2();
+bool pag_can_unfilter_rows(void) {
+    return pag_cpu_has_avx2();
 }
 
-#if PT_X86
-static PT_AVX2 inline uint32_t load_pixel(const uint8_t *p, uint32_t bytes) {
+#if PAG_X86
+static PAG_AVX2 inline uint32_t load_pixel(const uint8_t *p, uint32_t bytes) {
     uint32_t v = 0;
     memcpy(&v, p, bytes);
     return v;
 }
 
 /* How the bytes of four pixels become those of the caller. */
-static PT_AVX2 inline __m128i order_of(const pt_move *m) {
+static PAG_AVX2 inline __m128i order_of(const pag_move *m) {
     return m->is_swapped ? _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15)
                          : _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 }
@@ -91,8 +91,8 @@ typedef struct lanes {
  * One step: a pixel of each row, whose coded bytes are in coded. Without corner and up, or corner and left, the choice
  * of the fourth filter always falls on what remains, so it does for all but the average.
  */
-static PT_AVX2 inline __attribute__((always_inline)) __m128i restore_step(around *a, const lanes *l, __m128i coded,
-                                                                          uint32_t above, bool has_average) {
+static PAG_AVX2 inline __attribute__((always_inline)) __m128i restore_step(around *a, const lanes *l, __m128i coded,
+                                                                           uint32_t above, bool has_average) {
     const __m256i first = _mm256_castsi128_si256(_mm_cvtepu8_epi16(_mm_cvtsi32_si128((int)above)));
     const __m256i up = _mm256_blend_epi32(_mm256_permute4x64_epi64(a->before, _MM_SHUFFLE(2, 1, 0, 0)), first, 3);
     const __m256i u = _mm256_and_si256(up, l->has_up);
@@ -123,7 +123,7 @@ typedef struct four_rows {
 } four_rows;
 
 /* A step near an end of the rows, where not all of them have a pixel. */
-static PT_AVX2 void restore_edge(const pt_move *m, const four_rows *r, around *a, const lanes *l, uint32_t t) {
+static PAG_AVX2 void restore_edge(const pag_move *m, const four_rows *r, around *a, const lanes *l, uint32_t t) {
     uint32_t coded[ROWS] = {0};
     for (uint32_t k = 0; k < ROWS; ++k) {
         if (t >= k * LAG && t - k * LAG < m->width) {
@@ -142,15 +142,15 @@ static PT_AVX2 void restore_edge(const pt_move *m, const four_rows *r, around *a
     }
 }
 
-static PT_AVX2 inline void store_pixel(uint8_t *to, int pixel) {
+static PAG_AVX2 inline void store_pixel(uint8_t *to, int pixel) {
     memcpy(to, &pixel, 4);
 }
 
 /* The steps in which each row has a pixel that is not its last, so that a byte more may be read and written. */
-static PT_AVX2 inline __attribute__((always_inline)) void restore_middle(const four_rows *r, around *a, const lanes *l,
-                                                                         uint32_t width, __m128i order, __m128i always,
-                                                                         uint32_t from_bytes, uint32_t to_bytes,
-                                                                         bool has_average) {
+static PAG_AVX2 inline __attribute__((always_inline)) void restore_middle(const four_rows *r, around *a, const lanes *l,
+                                                                          uint32_t width, __m128i order, __m128i always,
+                                                                          uint32_t from_bytes, uint32_t to_bytes,
+                                                                          bool has_average) {
     const uint8_t *f0 = r->from[0] + (size_t)(3U * LAG) * from_bytes;
     const uint8_t *f1 = r->from[1] + (size_t)(2U * LAG) * from_bytes;
     const uint8_t *f2 = r->from[2] + (size_t)(1U * LAG) * from_bytes;
@@ -178,7 +178,7 @@ static PT_AVX2 inline __attribute__((always_inline)) void restore_middle(const f
     *a = now;
 }
 
-static PT_AVX2 void restore_four(const pt_move *m, const four_rows *r) {
+static PAG_AVX2 void restore_four(const pag_move *m, const four_rows *r) {
     uint64_t left[ROWS];
     uint64_t up[ROWS];
     uint64_t corner[ROWS];
@@ -186,11 +186,11 @@ static PT_AVX2 void restore_four(const pt_move *m, const four_rows *r) {
     bool has_average = false;
     for (int k = 0; k < ROWS; ++k) {
         const uint8_t filter = r->from[k][-1];
-        average[k] = (filter == PT_AVERAGE) ? UINT64_MAX : 0U;
-        corner[k] = (filter == PT_PAETH) ? UINT64_MAX : 0U;
-        left[k] = average[k] | corner[k] | ((filter == PT_SUB) ? UINT64_MAX : 0U);
-        up[k] = average[k] | corner[k] | ((filter == PT_UP) ? UINT64_MAX : 0U);
-        has_average = has_average || filter == PT_AVERAGE;
+        average[k] = (filter == PAG_AVERAGE) ? UINT64_MAX : 0U;
+        corner[k] = (filter == PAG_PAETH) ? UINT64_MAX : 0U;
+        left[k] = average[k] | corner[k] | ((filter == PAG_SUB) ? UINT64_MAX : 0U);
+        up[k] = average[k] | corner[k] | ((filter == PAG_UP) ? UINT64_MAX : 0U);
+        has_average = has_average || filter == PAG_AVERAGE;
     }
     const lanes l = {
         .has_left = _mm256_loadu_si256((const __m256i *)(const void *)left),
@@ -227,7 +227,7 @@ static PT_AVX2 void restore_four(const pt_move *m, const four_rows *r) {
 }
 
 /* Moves a row that is not filtered, or leaves the fourth byte of one that is for later. */
-static PT_AVX2 void move_row(const pt_move *m, const uint8_t *from, uint8_t *to, bool is_opaque) {
+static PAG_AVX2 void move_row(const pag_move *m, const uint8_t *from, uint8_t *to, bool is_opaque) {
     const uint32_t fb = m->from_bytes;
     const uint32_t tb = m->to_bytes;
     uint32_t x = 0;
@@ -263,7 +263,7 @@ static PT_AVX2 void move_row(const pt_move *m, const uint8_t *from, uint8_t *to,
     }
 }
 
-static PT_AVX2 void add_row(const pt_move *m, const uint8_t *above, uint8_t *to) {
+static PAG_AVX2 void add_row(const pag_move *m, const uint8_t *above, uint8_t *to) {
     const size_t size = (size_t)m->width * m->to_bytes;
     const bool is_opaque = m->is_opaque && m->to_bytes == 4U;
     const __m256i always = _mm256_set1_epi32(is_opaque ? (int)0xFF000000U : 0);
@@ -278,8 +278,8 @@ static PT_AVX2 void add_row(const pt_move *m, const uint8_t *above, uint8_t *to)
     }
 }
 
-bool pt_unfilter_rows(const pt_move *m, const uint8_t *rows, uint32_t count, const uint8_t *above, uint8_t *pixels,
-                      size_t stride, uint8_t *room) {
+bool pag_unfilter_rows(const pag_move *m, const uint8_t *rows, uint32_t count, const uint8_t *above, uint8_t *pixels,
+                       size_t stride, uint8_t *room) {
     const size_t line = (size_t)m->width * m->from_bytes + 1U;
     const size_t half = (size_t)m->width * 4U + 1U;
     memset(room, 0, half);
@@ -287,12 +287,12 @@ bool pt_unfilter_rows(const pt_move *m, const uint8_t *rows, uint32_t count, con
     for (uint32_t y = 0; y < count;) {
         const uint8_t *row = rows + y * line;
         uint8_t *to = pixels + y * stride;
-        if (row[0] >= PT_FILTERS) {
+        if (row[0] >= PAG_FILTERS) {
             return false;
         }
-        if (row[0] == PT_NONE || row[0] == PT_UP) {
-            move_row(m, row + 1, to, m->is_opaque && row[0] == PT_NONE);
-            if (row[0] == PT_UP) {
+        if (row[0] == PAG_NONE || row[0] == PAG_UP) {
+            move_row(m, row + 1, to, m->is_opaque && row[0] == PAG_NONE);
+            if (row[0] == PAG_UP) {
                 add_row(m, above, to);
             }
             above = to;
@@ -304,7 +304,7 @@ bool pt_unfilter_rows(const pt_move *m, const uint8_t *rows, uint32_t count, con
             const bool is_there = y + k < count;
             r.from[k] = (is_there ? row + k * line : room) + 1;
             r.to[k] = is_there ? to + k * stride : room + half;
-            if (r.from[k][-1] >= PT_FILTERS) {
+            if (r.from[k][-1] >= PAG_FILTERS) {
                 return false;
             }
         }
@@ -315,8 +315,8 @@ bool pt_unfilter_rows(const pt_move *m, const uint8_t *rows, uint32_t count, con
     return true;
 }
 #else
-bool pt_unfilter_rows(const pt_move *m, const uint8_t *rows, uint32_t count, const uint8_t *above, uint8_t *pixels,
-                      size_t stride, uint8_t *room) {
+bool pag_unfilter_rows(const pag_move *m, const uint8_t *rows, uint32_t count, const uint8_t *above, uint8_t *pixels,
+                       size_t stride, uint8_t *room) {
     (void)m, (void)rows, (void)count, (void)above, (void)pixels, (void)stride, (void)room;
     return false;
 }

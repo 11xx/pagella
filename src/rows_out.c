@@ -6,7 +6,7 @@
 #include "cpu.h"
 #include "unfilter.h"
 
-#if PT_X86
+#if PAG_X86
 #include <immintrin.h>
 #endif
 
@@ -16,18 +16,18 @@ enum {
     SAMPLED = 32, /* of so many bytes, eight are looked at to choose a filter */
 };
 
-static inline bool has_blue_first(pngtrial_layout layout) {
-    return layout == PNGTRIAL_BGRA || layout == PNGTRIAL_BGRX || layout == PNGTRIAL_BGR;
+static inline bool has_blue_first(pagella_layout layout) {
+    return layout == PAGELLA_BGRA || layout == PAGELLA_BGRX || layout == PAGELLA_BGR;
 }
 
-static inline uint32_t bytes_of(pngtrial_layout layout) {
-    return (layout == PNGTRIAL_RGB || layout == PNGTRIAL_BGR) ? 3U : 4U;
+static inline uint32_t bytes_of(pagella_layout layout) {
+    return (layout == PAGELLA_RGB || layout == PAGELLA_BGR) ? 3U : 4U;
 }
 
-static uint32_t find_place(const pt_plan *l, uint32_t colour) {
-    uint32_t h = colour * 0x9E3779B1U >> (32 - PT_PLACE_BITS);
+static uint32_t find_place(const pag_plan *l, uint32_t colour) {
+    uint32_t h = colour * 0x9E3779B1U >> (32 - PAG_PLACE_BITS);
     while (l->place[h] != 0U && l->key[h] != colour) {
-        h = (h + 1U) & ((1U << PT_PLACE_BITS) - 1U);
+        h = (h + 1U) & ((1U << PAG_PLACE_BITS) - 1U);
     }
     return h;
 }
@@ -42,7 +42,7 @@ static inline uint32_t load_pixel(const uint8_t *p, uint32_t bytes, uint32_t alw
 /* How many pixels from p on equal the one before p, as far as that is quick to tell. */
 static inline uint32_t equal_pixels(const uint8_t *p, uint32_t most, uint32_t bytes) {
     uint32_t n = 0;
-#if PT_X86
+#if PAG_X86
     const uint32_t each = 16U / bytes;
     for (; n + 16U <= most; n += each) {
         const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(p + (size_t)n * bytes));
@@ -59,7 +59,7 @@ static inline uint32_t equal_pixels(const uint8_t *p, uint32_t most, uint32_t by
 }
 
 /* Adds the colours of a row, as they stand in memory. False when there are too many. */
-static inline __attribute__((always_inline)) bool list_row(pt_plan *l, const uint8_t *row, uint32_t always,
+static inline __attribute__((always_inline)) bool list_row(pag_plan *l, const uint8_t *row, uint32_t always,
                                                            uint32_t bytes) {
     const uint32_t width = l->picture->width;
     uint32_t last = ~load_pixel(row, bytes, always);
@@ -84,8 +84,8 @@ static inline __attribute__((always_inline)) bool list_row(pt_plan *l, const uin
     return true;
 }
 
-static bool list_colours(pt_plan *l, uint32_t always) {
-    const pngtrial_picture *a = l->picture;
+static bool list_colours(pag_plan *l, uint32_t always) {
+    const pagella_picture *a = l->picture;
     const uint32_t bytes = bytes_of(a->layout);
     for (uint32_t y = 0; y < a->height; ++y) {
         const uint8_t *row = a->pixels + y * a->stride;
@@ -111,7 +111,7 @@ static int by_alpha(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static bool is_grey(const pt_plan *l) {
+static bool is_grey(const pag_plan *l) {
     for (uint32_t i = 0; i < l->colour_count; ++i) {
         const uint32_t c = l->colours[i];
         if (c >> 24U != 255U || (c & 255U) != (c >> 8U & 255U) || (c & 255U) != (c >> 16U & 255U)) {
@@ -121,7 +121,7 @@ static bool is_grey(const pt_plan *l) {
     return true;
 }
 
-static void use_colours(pt_plan *l) {
+static void use_colours(pag_plan *l) {
     const bool is_swapped = has_blue_first(l->picture->layout);
     for (uint32_t i = 0; i < l->colour_count; ++i) {
         l->colours[i] = is_swapped ? swap_ends(l->colours[i]) : l->colours[i];
@@ -129,15 +129,15 @@ static void use_colours(pt_plan *l) {
     qsort(l->colours, l->colour_count, sizeof *l->colours, by_alpha);
     const uint32_t count = l->colour_count;
     l->bits = (count <= 2U) ? 1U : (count <= 4U) ? 2U : (count <= 16U) ? 4U : 8U;
-    l->kind = (l->bits == 8U && is_grey(l)) ? PT_GREY : PT_INDEXED;
+    l->kind = (l->bits == 8U && is_grey(l)) ? PAG_GREY : PAG_INDEXED;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t c = l->colours[i];
         const uint32_t h = find_place(l, is_swapped ? swap_ends(c) : c);
-        l->place[h] = (uint16_t)(1U + ((l->kind == PT_GREY) ? c & 255U : i));
+        l->place[h] = (uint16_t)(1U + ((l->kind == PAG_GREY) ? c & 255U : i));
     }
 }
 
-static bool has_solid_alpha(const pngtrial_picture *a) {
+static bool has_solid_alpha(const pagella_picture *a) {
     for (uint32_t y = 0; y < a->height; ++y) {
         const uint8_t *row = a->pixels + y * a->stride;
         uint8_t all = 255;
@@ -151,25 +151,25 @@ static bool has_solid_alpha(const pngtrial_picture *a) {
     return true;
 }
 
-void pt_plan_make(pt_plan *l, const pngtrial_picture *picture) {
-    *l = (pt_plan){.picture = picture};
-    const bool may_have_alpha = picture->layout == PNGTRIAL_RGBA || picture->layout == PNGTRIAL_BGRA;
+void pag_plan_make(pag_plan *l, const pagella_picture *picture) {
+    *l = (pag_plan){.picture = picture};
+    const bool may_have_alpha = picture->layout == PAGELLA_RGBA || picture->layout == PAGELLA_BGRA;
     if (list_colours(l, may_have_alpha ? 0U : 0xFF000000U)) {
         use_colours(l);
         l->row_bytes = (size_t)(((uint64_t)picture->width * l->bits + 7U) / 8U);
         l->step = 1;
         return;
     }
-    l->kind = (may_have_alpha && !has_solid_alpha(picture)) ? PT_RGBA : PT_RGB;
+    l->kind = (may_have_alpha && !has_solid_alpha(picture)) ? PAG_RGBA : PAG_RGB;
     l->bits = 8;
-    l->step = pt_samples(l->kind);
+    l->step = pag_samples(l->kind);
     l->row_bytes = (size_t)picture->width * l->step;
 }
 
-static inline __attribute__((always_inline)) void index_with(const pt_plan *l, const uint8_t *from, uint8_t *to,
+static inline __attribute__((always_inline)) void index_with(const pag_plan *l, const uint8_t *from, uint8_t *to,
                                                              uint32_t bytes) {
     const uint32_t width = l->picture->width;
-    const bool may_have_alpha = l->picture->layout == PNGTRIAL_RGBA || l->picture->layout == PNGTRIAL_BGRA;
+    const bool may_have_alpha = l->picture->layout == PAGELLA_RGBA || l->picture->layout == PAGELLA_BGRA;
     const uint32_t always = may_have_alpha ? 0U : 0xFF000000U;
     uint32_t last = ~load_pixel(from, bytes, always);
     uint32_t index = 0;
@@ -200,10 +200,10 @@ static void pack_bits(uint8_t *row, uint32_t width, uint32_t bits) {
 }
 
 /* room is for a row of indices, which may be longer than that of the file. */
-static void index_row(const pt_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
+static void index_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
     const uint32_t width = l->picture->width;
     const uint32_t bytes = bytes_of(l->picture->layout);
-    if (l->kind == PT_GREY) {
+    if (l->kind == PAG_GREY) {
         if (bytes == 3U) {
             for (uint32_t x = 0; x < width; ++x) {
                 to[x] = from[(size_t)x * 3U];
@@ -227,9 +227,9 @@ static void index_row(const pt_plan *l, const uint8_t *from, uint8_t *to, uint8_
     }
 }
 
-#if PT_X86
+#if PAG_X86
 /* Drops the fourth bytes and swaps red and blue as asked; gives how many pixels are done. */
-static PT_AVX2 uint32_t pack_quickly(const uint8_t *from, uint8_t *to, uint32_t width, uint32_t bytes, bool swaps) {
+static PAG_AVX2 uint32_t pack_quickly(const uint8_t *from, uint8_t *to, uint32_t width, uint32_t bytes, bool swaps) {
     const int8_t b = (int8_t)bytes;
     const int8_t first = swaps ? 2 : 0;
     const int8_t third = swaps ? 0 : 2;
@@ -247,7 +247,7 @@ static PT_AVX2 uint32_t pack_quickly(const uint8_t *from, uint8_t *to, uint32_t 
 #endif
 
 /* Red first, and as many bytes as the file has. */
-static void pack_row(const pt_plan *l, const uint8_t *from, uint8_t *to) {
+static void pack_row(const pag_plan *l, const uint8_t *from, uint8_t *to) {
     const uint32_t width = l->picture->width;
     const uint32_t bytes = bytes_of(l->picture->layout);
     const bool swaps = has_blue_first(l->picture->layout);
@@ -256,8 +256,8 @@ static void pack_row(const pt_plan *l, const uint8_t *from, uint8_t *to) {
         return;
     }
     uint32_t x = 0;
-#if PT_X86
-    if (l->step == 3U && pt_cpu_has_avx2()) {
+#if PAG_X86
+    if (l->step == 3U && pag_cpu_has_avx2()) {
         x = pack_quickly(from, to, width, bytes, swaps);
     }
 #endif
@@ -301,18 +301,18 @@ static inline __attribute__((always_inline)) wide16 size_of(const wide16 *v) {
     return (*v ^ sign) - sign;
 }
 
-static inline __attribute__((always_inline)) wide16 guess(pt_filter filter, const near *n) {
+static inline __attribute__((always_inline)) wide16 guess(pag_filter filter, const near *n) {
     const wide16 left = n->left;
     const wide16 up = n->up;
     const wide16 corner = n->corner;
     switch (filter) {
-    case PT_SUB:
+    case PAG_SUB:
         return left;
-    case PT_UP:
+    case PAG_UP:
         return up;
-    case PT_AVERAGE:
+    case PAG_AVERAGE:
         return (left + up) >> 1;
-    case PT_PAETH: {
+    case PAG_PAETH: {
         const wide16 by_left = up - corner;
         const wide16 by_up = left - corner;
         const wide16 by_corner = by_left + by_up;
@@ -323,8 +323,8 @@ static inline __attribute__((always_inline)) wide16 guess(pt_filter filter, cons
         const wide16 is_up = to_up <= to_corner;
         return (left & is_left) | (~is_left & ((up & is_up) | (corner & ~is_up)));
     }
-    case PT_NONE:
-    case PT_FILTERS:
+    case PAG_NONE:
+    case PAG_FILTERS:
         break;
     }
     return (wide16){0};
@@ -356,36 +356,36 @@ static inline __attribute__((always_inline)) bool is_soft(const uint8_t *restric
 }
 
 /* The filter that leaves the smallest numbers in a part of the row. */
-static inline __attribute__((always_inline)) pt_filter pick(const uint8_t *row, const uint8_t *above, size_t size,
-                                                            size_t step) {
-    uint32_t cost[PT_FILTERS] = {0};
+static inline __attribute__((always_inline)) pag_filter pick(const uint8_t *row, const uint8_t *above, size_t size,
+                                                             size_t step) {
+    uint32_t cost[PAG_FILTERS] = {0};
     for (size_t i = step; i + 16U <= size;) {
-        wide16 sum[PT_FILTERS] = {{0}};
+        wide16 sum[PAG_FILTERS] = {{0}};
         for (int n = 0; n < 128 && i + 16U <= size; ++n, i += 2U * SAMPLED) {
             const wide16 here = load_wide(row + i);
             const near around = load_near(row, above, i, step);
-            for (int f = PT_SUB; f < PT_FILTERS; ++f) {
-                const wide16 rest = (here - guess((pt_filter)f, &around)) << 8 >> 8;
+            for (int f = PAG_SUB; f < PAG_FILTERS; ++f) {
+                const wide16 rest = (here - guess((pag_filter)f, &around)) << 8 >> 8;
                 sum[f] += size_of(&rest);
             }
         }
-        for (int f = PT_SUB; f < PT_FILTERS; ++f) {
+        for (int f = PAG_SUB; f < PAG_FILTERS; ++f) {
             for (int k = 0; k < 16; ++k) {
                 const int value = sum[f][k];
                 cost[f] += (uint32_t)value;
             }
         }
     }
-    pt_filter best = PT_PAETH;
-    for (int f = PT_SUB; f < PT_PAETH; ++f) {
-        best = (cost[f] < cost[best]) ? (pt_filter)f : best;
+    pag_filter best = PAG_PAETH;
+    for (int f = PAG_SUB; f < PAG_PAETH; ++f) {
+        best = (cost[f] < cost[best]) ? (pag_filter)f : best;
     }
     return best;
 }
 
 /* Bytes behind the row that are read and written mean nothing. */
 static inline __attribute__((always_inline)) void
-filter_with(pt_filter filter, const uint8_t *row, const uint8_t *above, uint8_t *out, size_t size, size_t step) {
+filter_with(pag_filter filter, const uint8_t *row, const uint8_t *above, uint8_t *out, size_t size, size_t step) {
     for (size_t i = step; i < size; i += 16U) {
         const near around = load_near(row, above, i, step);
         const wide16 v = load_wide(row + i) - guess(filter, &around);
@@ -395,86 +395,86 @@ filter_with(pt_filter filter, const uint8_t *row, const uint8_t *above, uint8_t 
     }
 }
 
-static inline __attribute__((always_inline)) void filter_row(pt_filter filter, const uint8_t *row, const uint8_t *above,
-                                                             uint8_t *out, size_t size, size_t step) {
+static inline __attribute__((always_inline)) void
+filter_row(pag_filter filter, const uint8_t *row, const uint8_t *above, uint8_t *out, size_t size, size_t step) {
     for (size_t i = 0; i < step; ++i) { /* nothing is to the left */
-        const uint32_t up = (filter == PT_SUB) ? 0U : (filter == PT_AVERAGE) ? above[i] / 2U : above[i];
+        const uint32_t up = (filter == PAG_SUB) ? 0U : (filter == PAG_AVERAGE) ? above[i] / 2U : above[i];
         out[i] = (uint8_t)(row[i] - up);
     }
     switch (filter) {
-    case PT_SUB:
-        filter_with(PT_SUB, row, above, out, size, step);
+    case PAG_SUB:
+        filter_with(PAG_SUB, row, above, out, size, step);
         break;
-    case PT_UP:
-        filter_with(PT_UP, row, above, out, size, step);
+    case PAG_UP:
+        filter_with(PAG_UP, row, above, out, size, step);
         break;
-    case PT_AVERAGE:
-        filter_with(PT_AVERAGE, row, above, out, size, step);
+    case PAG_AVERAGE:
+        filter_with(PAG_AVERAGE, row, above, out, size, step);
         break;
-    case PT_PAETH:
-        filter_with(PT_PAETH, row, above, out, size, step);
+    case PAG_PAETH:
+        filter_with(PAG_PAETH, row, above, out, size, step);
         break;
-    case PT_NONE:
-    case PT_FILTERS:
+    case PAG_NONE:
+    case PAG_FILTERS:
         break;
     }
 }
 
-static inline __attribute__((always_inline)) void filter_rows(const pt_plan *l, uint32_t count, uint8_t *lines,
+static inline __attribute__((always_inline)) void filter_rows(const pag_plan *l, uint32_t count, uint8_t *lines,
                                                               uint8_t *room) {
     const size_t size = l->row_bytes;
     const size_t line = size + 1U;
     const size_t step = l->step;
-    pt_filter last = PT_NONE;
+    pag_filter last = PAG_NONE;
     for (uint32_t y = 0; y < count; ++y) {
         uint8_t *row = lines + y * line + 1U;
-        pt_filter filter = PT_NONE;
+        pag_filter filter = PAG_NONE;
         if (y == 0U) { /* no filter that looks up */
             memset(room, 0, size);
-            filter = is_soft(row, room, size, step) ? PT_SUB : PT_NONE;
+            filter = is_soft(row, room, size, step) ? PAG_SUB : PAG_NONE;
         } else if (is_soft(row, row - line, size, step)) {
             filter = pick(row, row - line, size, step);
-        } else if (last != PT_NONE && memcmp(row, row - line, size) == 0) {
+        } else if (last != PAG_NONE && memcmp(row, row - line, size) == 0) {
             /* It repeats the one above only while that has no filter. Otherwise it becomes zeros. */
-            filter = PT_UP;
+            filter = PAG_UP;
         }
         row[-1] = (uint8_t)filter;
         last = filter;
     }
     for (uint32_t y = count; y-- > 0U;) { /* from the bottom up, so that the row above still has its pixels */
         uint8_t *row = lines + y * line + 1U;
-        if (row[-1] != PT_NONE) {
+        if (row[-1] != PAG_NONE) {
             const uint8_t behind = row[size]; /* the next row's filter */
             memcpy(room, row, size);
-            filter_row((pt_filter)row[-1], room, (y == 0U) ? room : row - line, row, size, step);
+            filter_row((pag_filter)row[-1], room, (y == 0U) ? room : row - line, row, size, step);
             row[size] = behind;
         }
     }
 }
 
-#if PT_X86
-static PT_AVX2 void filter_rows_avx2(const pt_plan *l, uint32_t count, uint8_t *lines, uint8_t *room) {
+#if PAG_X86
+static PAG_AVX2 void filter_rows_avx2(const pag_plan *l, uint32_t count, uint8_t *lines, uint8_t *room) {
     filter_rows(l, count, lines, room);
 }
 #endif
 
-void pt_rows_filter(const pt_plan *l, uint32_t y, uint32_t count, uint8_t *lines, uint8_t *room) {
-    const pngtrial_picture *a = l->picture;
+void pag_rows_filter(const pag_plan *l, uint32_t y, uint32_t count, uint8_t *lines, uint8_t *room) {
+    const pagella_picture *a = l->picture;
     for (uint32_t i = 0; i < count; ++i) {
         const uint8_t *from = a->pixels + (y + i) * a->stride;
         uint8_t *to = lines + i * (l->row_bytes + 1U);
-        to[0] = PT_NONE;
-        if (l->colour_count != 0U && l->kind != PT_RGB && l->kind != PT_RGBA) {
+        to[0] = PAG_NONE;
+        if (l->colour_count != 0U && l->kind != PAG_RGB && l->kind != PAG_RGBA) {
             index_row(l, from, to + 1, room);
         } else {
             pack_row(l, from, to + 1);
         }
     }
-    if (l->kind != PT_RGB && l->kind != PT_RGBA) {
+    if (l->kind != PAG_RGB && l->kind != PAG_RGBA) {
         return;
     }
-#if PT_X86
-    if (pt_cpu_has_avx2()) {
+#if PAG_X86
+    if (pag_cpu_has_avx2()) {
         filter_rows_avx2(l, count, lines, room);
         return;
     }

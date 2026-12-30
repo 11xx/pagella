@@ -3,9 +3,9 @@ exec_prefix=${prefix}
 libdir=@LIBDIR@
 includedir=@INCLUDEDIR@
 
-Name: pngtrial
+Name: pagella
 Description: Writes and reads PNG pictures quickly
 Version: @VERSION@
-Libs: -L${libdir} -lpngtrial
+Libs: -L${libdir} -lpagella
 Libs.private: -pthread -lm
 Cflags: -I${includedir}

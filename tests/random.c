@@ -6,7 +6,7 @@
 
 #include <png.h>
 
-#include "pngtrial.h"
+#include "pagella.h"
 
 #include "theirs.h"
 
@@ -80,13 +80,13 @@ static int reads_same(const uint8_t *file, size_t size, uint32_t threads) {
     if (theirs == NULL) {
         return 0;
     }
-    pngtrial_layout layout = (pngtrial_layout)any(6);
-    uint32_t bytes = layout == PNGTRIAL_RGB || layout == PNGTRIAL_BGR ? 3U : 4U;
-    int is_blue_first = layout >= PNGTRIAL_BGRA;
-    int has_alpha = layout == PNGTRIAL_RGBA || layout == PNGTRIAL_BGRA;
+    pagella_layout layout = (pagella_layout)any(6);
+    uint32_t bytes = layout == PAGELLA_RGB || layout == PAGELLA_BGR ? 3U : 4U;
+    int is_blue_first = layout >= PAGELLA_BGRA;
+    int has_alpha = layout == PAGELLA_RGBA || layout == PAGELLA_BGRA;
     size_t stride = (size_t)w * bytes + (any(2) != 0U ? 0U : any(9));
     uint8_t *mine = malloc(stride * (h - 1U) + (size_t)w * bytes);
-    int same = pngtrial_read(file, size, &(pngtrial_options){.threads = threads}, layout, mine, stride) == PNGTRIAL_OK;
+    int same = pagella_read(file, size, &(pagella_options){.threads = threads}, layout, mine, stride) == PAGELLA_OK;
     for (uint32_t y = 0; same && y < h; ++y) {
         for (uint32_t x = 0; x < w; ++x) {
             const uint8_t *a = theirs + ((size_t)y * w + x) * 4U;
@@ -130,18 +130,18 @@ int main(int argc, char **argv) {
         uint8_t *p = malloc(bytes);
         draw(p, w, h, n);
         size_t size = 0;
-        pngtrial_picture picture = {.pixels = p, .stride = (size_t)w * n, .width = w, .height = h};
-        picture.layout = n == 4U ? PNGTRIAL_RGBA : PNGTRIAL_RGB;
+        pagella_picture picture = {.pixels = p, .stride = (size_t)w * n, .width = w, .height = h};
+        picture.layout = n == 4U ? PAGELLA_RGBA : PAGELLA_RGB;
         uint8_t *file = NULL;
         uint8_t *other = NULL;
         size_t other_size = 0;
-        pngtrial_write(&picture, &(pngtrial_options){.threads = 1}, &file, &size);
-        pngtrial_write(&picture, &(pngtrial_options){.threads = 2U + any(7)}, &other, &other_size);
+        pagella_write(&picture, &(pagella_options){.threads = 1}, &file, &size);
+        pagella_write(&picture, &(pagella_options){.threads = 2U + any(7)}, &other, &other_size);
         if (size != other_size || memcmp(file, other, size) != 0) {
             printf("picture %u: %ux%ux%u: depends on threads\n", s, w, h, n);
             return 1;
         }
-        pngtrial_free(other);
+        pagella_free(other);
         sum = sum_up(sum, file, size);
         uint32_t rw = 0;
         uint32_t rh = 0;

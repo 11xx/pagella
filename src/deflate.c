@@ -6,7 +6,7 @@
 #include "cpu.h"
 #include "prefix_code.h"
 
-#if PT_X86
+#if PAG_X86
 #include <immintrin.h>
 #endif
 
@@ -57,7 +57,7 @@ typedef struct bit_out {
     uint8_t *to;
 } bit_out;
 
-struct pt_deflate {
+struct pag_deflate {
     uint64_t *left, *above; /* a bit for each byte that equals the one a pixel or a line before */
     uint32_t places[1 << KEY_BITS][WAYS]; /* positions and 1, from newer to older */
     step steps[BLOCK_STEPS + 1];
@@ -65,8 +65,8 @@ struct pt_deflate {
     uint32_t literal_freq[LITERAL_SYMBOLS];
     uint32_t more_freq[3][256]; /* of literals too: counting equal bytes in one place is slow */
     uint32_t distance_freq[DISTANCE_SYMBOLS];
-    pt_prefix_code literal[LITERAL_SYMBOLS];
-    pt_prefix_code distance[DISTANCE_SYMBOLS];
+    pag_prefix_code literal[LITERAL_SYMBOLS];
+    pag_prefix_code distance[DISTANCE_SYMBOLS];
     uint8_t length_symbol[MOST_MATCH + 1]; /* less FIRST_LENGTH */
     uint8_t distance_symbol[512];
 };
@@ -87,8 +87,8 @@ static size_t mark_words(size_t size) {
     return size / 64U + 2U;
 }
 
-pt_deflate *pt_deflate_new(size_t most) {
-    pt_deflate *d = malloc(sizeof *d);
+pag_deflate *pag_deflate_new(size_t most) {
+    pag_deflate *d = malloc(sizeof *d);
     uint64_t *marks = malloc(mark_words(most) * 2U * sizeof *marks);
     if (d == NULL || marks == NULL) {
         free(d);
@@ -115,20 +115,20 @@ pt_deflate *pt_deflate_new(size_t most) {
     return d;
 }
 
-void pt_deflate_free(pt_deflate *d) {
+void pag_deflate_free(pag_deflate *d) {
     if (d != NULL) {
         free(d->left);
         free(d);
     }
 }
 
-size_t pt_deflate_bound(size_t size) {
+size_t pag_deflate_bound(size_t size) {
     /* A block is stored when its codes would take more. */
     return size + (size / BLOCK_STEPS + size / STORED + 2U) * 8U + 64U;
 }
 
 /* distance is less 1 */
-static inline uint32_t symbol_of(const pt_deflate *d, uint32_t distance) {
+static inline uint32_t symbol_of(const pag_deflate *d, uint32_t distance) {
     return d->distance_symbol[(distance < 256U) ? distance : 256U + (distance >> 7U)];
 }
 
@@ -156,12 +156,12 @@ static void end_byte(bit_out *o) {
 }
 
 /* Gives lengths to at least two codes, since some readers want no fewer. */
-static void choose_lengths(const uint32_t *freq, uint32_t symbols, uint32_t most, pt_prefix_code *codes) {
+static void choose_lengths(const uint32_t *freq, uint32_t symbols, uint32_t most, pag_prefix_code *codes) {
     uint64_t leaves[LITERAL_SYMBOLS];
     uint64_t weight[LITERAL_SYMBOLS];
     uint16_t parent[2 * LITERAL_SYMBOLS];
     uint16_t depth[2 * LITERAL_SYMBOLS];
-    pt_prefix_assign_lengths(freq, symbols, most, codes, (pt_prefix_scratch){leaves, weight, parent, depth});
+    pag_prefix_assign_lengths(freq, symbols, most, codes, (pag_prefix_scratch){leaves, weight, parent, depth});
     uint32_t used = 0;
     for (uint32_t s = 0; s < symbols; ++s) {
         used += (freq[s] != 0U) ? 1U : 0U;
@@ -179,14 +179,14 @@ typedef struct code_head {
     uint8_t symbols[LITERAL_SYMBOLS + DISTANCE_SYMBOLS];
     uint8_t more[LITERAL_SYMBOLS + DISTANCE_SYMBOLS];
     uint32_t count, literals, distances, lengths;
-    pt_prefix_code codes[LENGTH_SYMBOLS];
+    pag_prefix_code codes[LENGTH_SYMBOLS];
     uint64_t bits;
 } code_head;
 
 static const uint8_t length_order[LENGTH_SYMBOLS] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 static const uint8_t run_more[LENGTH_SYMBOLS] = {[16] = 2, [17] = 3, [18] = 7};
 
-static void plan_head(const pt_deflate *d, code_head *h) {
+static void plan_head(const pag_deflate *d, code_head *h) {
     *h = (code_head){.literals = LITERAL_SYMBOLS, .distances = DISTANCE_SYMBOLS, .lengths = LENGTH_SYMBOLS};
     while (h->literals > FIRST_LENGTH && d->literal[h->literals - 1U].len == 0U) {
         h->literals -= 1U;
@@ -224,7 +224,7 @@ static void plan_head(const pt_deflate *d, code_head *h) {
         i += run;
     }
     choose_lengths(freq, LENGTH_SYMBOLS, 7, h->codes);
-    pt_prefix_assign_bits(h->codes, LENGTH_SYMBOLS);
+    pag_prefix_assign_bits(h->codes, LENGTH_SYMBOLS);
     while (h->lengths > 4U && h->codes[length_order[h->lengths - 1U]].len == 0U) {
         h->lengths -= 1U;
     }
@@ -252,7 +252,7 @@ static void write_head(bit_out *o, const code_head *h, bool is_last) {
     }
 }
 
-static uint64_t coded_bits(const pt_deflate *d) {
+static uint64_t coded_bits(const pag_deflate *d) {
     uint64_t bits = 0;
     for (uint32_t s = 0; s < LITERAL_SYMBOLS; ++s) {
         const uint32_t more = (s >= FIRST_LENGTH) ? length_more[s - FIRST_LENGTH] : 0U;
@@ -284,14 +284,14 @@ typedef struct out_tables {
     uint32_t length[MOST_MATCH + 1];
 } out_tables;
 
-static inline __attribute__((always_inline)) void write_steps(const pt_deflate *d, bit_out *out, const uint8_t *p) {
+static inline __attribute__((always_inline)) void write_steps(const pag_deflate *d, bit_out *out, const uint8_t *p) {
     out_tables t;
     for (uint32_t s = 0; s < 256U; ++s) {
         t.literal[s] = (uint32_t)d->literal[s].bits << 8U | d->literal[s].len;
     }
     for (uint32_t n = 3; n <= MOST_MATCH; ++n) {
         const uint32_t s = d->length_symbol[n];
-        const pt_prefix_code c = d->literal[FIRST_LENGTH + s];
+        const pag_prefix_code c = d->literal[FIRST_LENGTH + s];
         t.length[n] = ((n - length_base[s]) << c.len | c.bits) << 8U | (uint32_t)(c.len + length_more[s]);
     }
     bit_out o = *out;
@@ -323,13 +323,13 @@ static inline __attribute__((always_inline)) void write_steps(const pt_deflate *
     *out = o;
 }
 
-#if PT_X86
-static PT_AVX2 void write_steps_avx2(const pt_deflate *d, bit_out *out, const uint8_t *p) {
+#if PAG_X86
+static PAG_AVX2 void write_steps_avx2(const pag_deflate *d, bit_out *out, const uint8_t *p) {
     write_steps(d, out, p);
 }
 #endif
 
-static void write_block(pt_deflate *d, bit_out *o, const uint8_t *data, size_t size, bool is_last) {
+static void write_block(pag_deflate *d, bit_out *o, const uint8_t *data, size_t size, bool is_last) {
     for (uint32_t i = 0; i < 256U; ++i) {
         d->literal_freq[i] += d->more_freq[0][i] + d->more_freq[1][i] + d->more_freq[2][i];
     }
@@ -341,11 +341,11 @@ static void write_block(pt_deflate *d, bit_out *o, const uint8_t *data, size_t s
     if ((head.bits + coded_bits(d)) / 8U >= size) {
         write_stored(o, data, size, is_last);
     } else {
-        pt_prefix_assign_bits(d->literal, LITERAL_SYMBOLS);
-        pt_prefix_assign_bits(d->distance, DISTANCE_SYMBOLS);
+        pag_prefix_assign_bits(d->literal, LITERAL_SYMBOLS);
+        pag_prefix_assign_bits(d->distance, DISTANCE_SYMBOLS);
         write_head(o, &head, is_last);
-#if PT_X86
-        if (pt_cpu_has_avx2()) {
+#if PAG_X86
+        if (pag_cpu_has_avx2()) {
             write_steps_avx2(d, o, data);
         } else {
             write_steps(d, o, data);
@@ -373,8 +373,8 @@ static void mark_slowly(uint64_t *bits, const uint8_t *p, size_t from, size_t si
     }
 }
 
-#if PT_X86
-static PT_AVX2 size_t mark_quickly(uint64_t *bits, const uint8_t *p, size_t from, size_t size, size_t distance) {
+#if PAG_X86
+static PAG_AVX2 size_t mark_quickly(uint64_t *bits, const uint8_t *p, size_t from, size_t size, size_t distance) {
     for (; from + 64U <= size; from += 64U) {
         uint64_t word = 0;
         for (size_t k = 0; k < 64U; k += 32U) {
@@ -392,8 +392,8 @@ static void mark(uint64_t *bits, const uint8_t *p, size_t size, size_t distance)
     size_t done = (distance + 63U) & ~(size_t)63U;
     done = (done < size) ? done : size;
     mark_slowly(bits, p, 0, done, distance);
-#if PT_X86
-    if (pt_cpu_has_avx2() && done < size) {
+#if PAG_X86
+    if (pag_cpu_has_avx2() && done < size) {
         done = mark_quickly(bits, p, done, size, distance);
     }
 #endif
@@ -454,7 +454,7 @@ static inline size_t next_run(const uint64_t *bits, size_t i, size_t end, int le
     return end;
 }
 
-static inline void count_literals(pt_deflate *d, const uint8_t *p, size_t count) {
+static inline void count_literals(pag_deflate *d, const uint8_t *p, size_t count) {
     size_t i = 0;
     for (; i + 8U <= count; i += 8U) {
         const uint64_t v = load(p + i);
@@ -473,7 +473,7 @@ static inline void count_literals(pt_deflate *d, const uint8_t *p, size_t count)
 }
 
 typedef struct search {
-    pt_deflate *d;
+    pag_deflate *d;
     const uint8_t *p;
     size_t size;
     size_t line, step;
@@ -481,7 +481,7 @@ typedef struct search {
 } search;
 
 static inline void add_step(search *s, size_t at, size_t length, size_t distance) {
-    pt_deflate *d = s->d;
+    pag_deflate *d = s->d;
     count_literals(d, s->p + s->literal, at - s->literal);
     size_t literals = at - s->literal;
     while (length > 0U) {
@@ -551,7 +551,7 @@ static inline copy ask_neighbours(const search *s, size_t at) {
 }
 
 static inline __attribute__((always_inline)) size_t find_steps(search *s, size_t at, size_t end) {
-    pt_deflate *d = s->d;
+    pag_deflate *d = s->d;
     size_t misses = 0;
     size_t row_end = at;
     size_t patience = LEAST_PATIENCE;
@@ -617,13 +617,13 @@ static inline __attribute__((always_inline)) size_t find_steps(search *s, size_t
     return (at < end) ? at : end;
 }
 
-#if PT_X86
-static PT_AVX2 size_t find_steps_avx2(search *s, size_t at, size_t end) {
+#if PAG_X86
+static PAG_AVX2 size_t find_steps_avx2(search *s, size_t at, size_t end) {
     return find_steps(s, at, end);
 }
 #endif
 
-size_t pt_deflate_piece(pt_deflate *d, const pt_lines *lines, bool is_last, uint8_t *out) {
+size_t pag_deflate_piece(pag_deflate *d, const pag_lines *lines, bool is_last, uint8_t *out) {
     const uint8_t *p = lines->bytes;
     const size_t size = lines->size;
     mark(d->left, p, size, lines->step);
@@ -635,8 +635,8 @@ size_t pt_deflate_piece(pt_deflate *d, const pt_lines *lines, bool is_last, uint
         const size_t end = (size - start < BLOCK_BYTES) ? size : start + BLOCK_BYTES;
         s.literal = start;
         size_t at = start;
-#if PT_X86
-        if (pt_cpu_has_avx2()) {
+#if PAG_X86
+        if (pag_cpu_has_avx2()) {
             at = find_steps_avx2(&s, at, end);
         } else {
             at = find_steps(&s, at, end);

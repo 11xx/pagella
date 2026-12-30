@@ -9,7 +9,7 @@
 #include <png.h>
 
 #include "check.h"
-#include "pngtrial.h"
+#include "pagella.h"
 
 static double now(void) {
     struct timespec t;
@@ -19,7 +19,7 @@ static double now(void) {
 
 int main(int argc, char **argv) {
     const int rounds = atoi(argv[1]);
-    const pngtrial_options options = {.threads = getenv("THREADS") != NULL ? (uint32_t)atoi(getenv("THREADS")) : 1U};
+    const pagella_options options = {.threads = getenv("THREADS") != NULL ? (uint32_t)atoi(getenv("THREADS")) : 1U};
     double sums[2] = {0};
     for (int a = 2; a < argc; ++a) {
         FILE *f = fopen(argv[a], "rb");
@@ -28,15 +28,15 @@ int main(int argc, char **argv) {
         const size_t size = fread(file, 1, sizeof file, f);
         (void)fclose(f);
         double least[2] = {1e9, 1e9};
-        pngtrial_info info;
-        CHECK(pngtrial_read_info(file, size, &info) == PNGTRIAL_OK);
+        pagella_info info;
+        CHECK(pagella_read_info(file, size, &info) == PAGELLA_OK);
         const size_t stride = (size_t)info.width * 4U;
         uint8_t *mine = malloc(stride * info.height);
         uint8_t *theirs = malloc(stride * info.height);
         CHECK(mine != NULL && theirs != NULL);
         for (int r = 0; r < rounds; ++r) {
             double t = now();
-            CHECK(pngtrial_read(file, size, &options, PNGTRIAL_BGRA, mine, stride) == PNGTRIAL_OK);
+            CHECK(pagella_read(file, size, &options, PAGELLA_BGRA, mine, stride) == PAGELLA_OK);
             t = now() - t;
             least[0] = t < least[0] ? t : least[0];
             if (getenv("ALONE") != NULL) {

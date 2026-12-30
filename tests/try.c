@@ -6,7 +6,7 @@
 
 #include <png.h>
 
-#include "pngtrial.h"
+#include "pagella.h"
 
 #include "theirs.h"
 
@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
         first = 3;
     }
     int bad = 0;
-    pngtrial_options options = {.threads = getenv("THREADS") != NULL ? (uint32_t)atoi(getenv("THREADS")) : 1U};
+    pagella_options options = {.threads = getenv("THREADS") != NULL ? (uint32_t)atoi(getenv("THREADS")) : 1U};
     for (int a = first; a < argc; ++a) {
         FILE *f = fopen(argv[a], "rb");
         uint32_t head[4];
@@ -43,15 +43,15 @@ int main(int argc, char **argv) {
         for (int r = 0; r < rounds; ++r) {
             free(file);
             double t = now();
-            pngtrial_picture picture = {
+            pagella_picture picture = {
                 .pixels = pixels,
                 .stride = (size_t)head[1] * head[3],
                 .width = head[1],
                 .height = head[2],
-                .layout = head[3] == 4U ? PNGTRIAL_RGBA : PNGTRIAL_RGB,
+                .layout = head[3] == 4U ? PAGELLA_RGBA : PAGELLA_RGB,
             };
             file = NULL;
-            pngtrial_write(&picture, &options, &file, &size);
+            pagella_write(&picture, &options, &file, &size);
             t = now() - t;
             least = t < least ? t : least;
         }
@@ -91,11 +91,11 @@ int main(int argc, char **argv) {
         for (int r = 0; r < rounds; ++r) {
             uint8_t *b = NULL;
             double t = now();
-            pngtrial_status st =
-                pngtrial_read_new(file, size, &options, head[3] == 4U ? PNGTRIAL_RGBA : PNGTRIAL_RGB, &b, NULL);
+            pagella_status st =
+                pagella_read_new(file, size, &options, head[3] == 4U ? PAGELLA_RGBA : PAGELLA_RGB, &b, NULL);
             t = now() - t;
             mine = t < mine ? t : mine;
-            if (st != PNGTRIAL_OK || memcmp(b, pixels, bytes) != 0) {
+            if (st != PAGELLA_OK || memcmp(b, pixels, bytes) != 0) {
                 printf("OWN READER WRONG\n");
                 bad = 1;
             }

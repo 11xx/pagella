@@ -12,7 +12,7 @@
 
 #include "bench.h"
 #include "check.h"
-#include "pngtrial.h"
+#include "pagella.h"
 
 typedef struct result {
     double write, read;
@@ -27,8 +27,8 @@ typedef struct runner {
 } runner;
 
 static const runner runners[] = {
-    {"preview", NULL, NULL, 0, 1},
-    {"preview@8", NULL, NULL, 0, 8},
+    {"pagella", NULL, NULL, 0, 1},
+    {"pagella@8", NULL, NULL, 0, 8},
     {"libpng-6-zlib", NULL, "libpng", 6, 1},
     {"libpng-6-ng", "png", "bench_libpng", 6, 1},
     {"libpng-1-ng", "png", "bench_libpng", 1, 1},
@@ -126,16 +126,16 @@ static result call(const runner *who, const bench_codec *codec, const bench_pict
     } else if (who->symbol != NULL) {
         back = system_libpng(p, who->level, &r);
     } else {
-        const pngtrial_options options = {.threads = who->threads};
-        const pngtrial_layout layout = p->channels == 4U ? PNGTRIAL_RGBA : PNGTRIAL_RGB;
-        const pngtrial_picture picture = {p->pixels, (size_t)p->width * p->channels, p->width, p->height, layout};
+        const pagella_options options = {.threads = who->threads};
+        const pagella_layout layout = p->channels == 4U ? PAGELLA_RGBA : PAGELLA_RGB;
+        const pagella_picture picture = {p->pixels, (size_t)p->width * p->channels, p->width, p->height, layout};
         uint8_t *file = NULL;
         uint8_t *mine = NULL;
         double t = now();
-        CHECK(pngtrial_write(&picture, &options, &file, &r.size) == PNGTRIAL_OK);
+        CHECK(pagella_write(&picture, &options, &file, &r.size) == PAGELLA_OK);
         r.write = now() - t;
         t = now();
-        CHECK(pngtrial_read_new(file, r.size, &options, layout, &mine, NULL) == PNGTRIAL_OK);
+        CHECK(pagella_read_new(file, r.size, &options, layout, &mine, NULL) == PAGELLA_OK);
         r.read = now() - t;
         back = mine;
     }

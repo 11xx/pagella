@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "check.h"
-#include "pngtrial.h"
+#include "pagella.h"
 
 static _Atomic int left; /* requests until one fails; below 0 none does */
 
@@ -51,27 +51,27 @@ int main(void) {
             p[i * 3U + 1U] = (uint8_t)(is_photo ? y / 4U + noise : x / 9U % 50U);
             p[i * 3U + 2U] = (uint8_t)(is_photo ? x + y : 7U);
         }
-        const pngtrial_picture picture = {.pixels = p, .stride = WIDTH * 3, .width = WIDTH, .height = HEIGHT};
+        const pagella_picture picture = {.pixels = p, .stride = WIDTH * 3, .width = WIDTH, .height = HEIGHT};
         uint8_t *file = NULL;
         size_t size = 0;
         atomic_store(&left, -1);
-        CHECK(pngtrial_write(&picture, NULL, &file, &size) == PNGTRIAL_OK);
+        CHECK(pagella_write(&picture, NULL, &file, &size) == PAGELLA_OK);
         for (uint32_t threads = 1; threads <= 4U; threads += 3U) {
-            const pngtrial_options options = {.threads = threads};
+            const pagella_options options = {.threads = threads};
             int n = 0;
             for (;; ++n) {
                 uint8_t *other = NULL;
                 size_t other_size = 0;
                 atomic_store(&left, n);
-                const pngtrial_status status = pngtrial_write(&picture, &options, &other, &other_size);
+                const pagella_status status = pagella_write(&picture, &options, &other, &other_size);
                 const int is_over = atomic_load(&left) >= 0;
                 atomic_store(&left, -1);
-                if (status == PNGTRIAL_OK) { /* some requests can be done without */
+                if (status == PAGELLA_OK) { /* some requests can be done without */
                     CHECK(other_size == size && memcmp(other, file, size) == 0);
                 } else {
-                    CHECK(status == PNGTRIAL_NO_MEMORY && other == NULL);
+                    CHECK(status == PAGELLA_NO_MEMORY && other == NULL);
                 }
-                pngtrial_free(other);
+                pagella_free(other);
                 if (is_over) {
                     break;
                 }
@@ -82,18 +82,18 @@ int main(void) {
         for (;; ++n) {
             uint8_t *back = NULL;
             atomic_store(&left, n);
-            const pngtrial_status status = pngtrial_read_new(
-                file, size, &(pngtrial_options){.threads = 1U + (uint32_t)n % 4U}, PNGTRIAL_RGB, &back, NULL);
+            const pagella_status status = pagella_read_new(
+                file, size, &(pagella_options){.threads = 1U + (uint32_t)n % 4U}, PAGELLA_RGB, &back, NULL);
             const int is_over = atomic_load(&left) >= 0;
             atomic_store(&left, -1);
-            CHECK(status == PNGTRIAL_OK ? memcmp(back, p, WIDTH * HEIGHT * 3) == 0 : status == PNGTRIAL_NO_MEMORY);
-            pngtrial_free(back);
+            CHECK(status == PAGELLA_OK ? memcmp(back, p, WIDTH * HEIGHT * 3) == 0 : status == PAGELLA_NO_MEMORY);
+            pagella_free(back);
             if (is_over) {
                 break;
             }
         }
         printf("reading: %d requests\n", n);
-        pngtrial_free(file);
+        pagella_free(file);
     }
     free(p);
     return 0;

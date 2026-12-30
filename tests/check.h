@@ -1,5 +1,5 @@
-#ifndef PT_CHECK_H
-#define PT_CHECK_H
+#ifndef PAG_CHECK_H
+#define PAG_CHECK_H
 
 #include <stdio.h>
 #include <stdlib.h>

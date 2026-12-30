@@ -7,7 +7,7 @@
 #include <png.h>
 
 #include "check.h"
-#include "pngtrial.h"
+#include "pagella.h"
 #include "sums.h"
 
 static uint64_t state;
@@ -44,16 +44,16 @@ static void read_once(const uint8_t *file, size_t size, size_t memory) {
     uint8_t *exact = malloc(size != 0U ? size : 1U);
     CHECK(exact != NULL);
     memcpy(exact, file, size);
-    pngtrial_info info;
-    const pngtrial_status status = pngtrial_read_info(exact, size, &info);
-    if (status == PNGTRIAL_OK && (uint64_t)info.width * info.height < 1U << 22U) {
-        const pngtrial_options options = {.memory = memory};
-        const pngtrial_layout layout = (pngtrial_layout)any(6);
+    pagella_info info;
+    const pagella_status status = pagella_read_info(exact, size, &info);
+    if (status == PAGELLA_OK && (uint64_t)info.width * info.height < 1U << 22U) {
+        const pagella_options options = {.memory = memory};
+        const pagella_layout layout = (pagella_layout)any(6);
         uint8_t *pixels = NULL;
-        const pngtrial_status read = pngtrial_read_new(exact, size, &options, layout, &pixels, NULL);
-        CHECK((read == PNGTRIAL_OK) == (pixels != NULL));
-        CHECK(info.bits != 16U || read != PNGTRIAL_OK);
-        pngtrial_free(pixels);
+        const pagella_status read = pagella_read_new(exact, size, &options, layout, &pixels, NULL);
+        CHECK((read == PAGELLA_OK) == (pixels != NULL));
+        CHECK(info.bits != 16U || read != PAGELLA_OK);
+        pagella_free(pixels);
     }
     free(exact);
 }
@@ -66,7 +66,7 @@ static void mend(uint8_t *file, size_t size) {
         if (length > size - at - 12U) {
             return;
         }
-        const uint32_t sum = pt_crc(0, file + at + 4U, length + 4U);
+        const uint32_t sum = pag_crc(0, file + at + 4U, length + 4U);
         for (uint32_t k = 0; k < 4U; ++k) {
             file[at + 8U + length + k] = (uint8_t)(sum >> (24U - 8U * k));
         }
@@ -126,13 +126,13 @@ int main(int argc, char **argv) {
         uint8_t *p = malloc((size_t)w * h * 4U);
         CHECK(p != NULL);
         draw(p, w, h);
-        const pngtrial_picture picture = {
-            .pixels = p, .stride = (size_t)w * 4U, .width = w, .height = h, .layout = PNGTRIAL_RGBA};
+        const pagella_picture picture = {
+            .pixels = p, .stride = (size_t)w * 4U, .width = w, .height = h, .layout = PAGELLA_RGBA};
         uint8_t *file = NULL;
         size_t size = 0;
-        CHECK(pngtrial_write(&picture, NULL, &file, &size) == PNGTRIAL_OK);
+        CHECK(pagella_write(&picture, NULL, &file, &size) == PAGELLA_OK);
         break_file(file, size);
-        pngtrial_free(file);
+        pagella_free(file);
 
         size = 0;
         file = write_theirs(p, w, h, &size);

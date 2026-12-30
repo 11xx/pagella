@@ -7,7 +7,7 @@
 #include <png.h>
 
 #include "check.h"
-#include "pngtrial.h"
+#include "pagella.h"
 
 static uint64_t state;
 
@@ -162,18 +162,18 @@ static uint8_t *read_theirs(bytes *b, uint32_t w, uint32_t h, int is_wide) {
     return p;
 }
 
-static void compare(const bytes *b, const uint8_t *theirs, const pngtrial_info *info) {
+static void compare(const bytes *b, const uint8_t *theirs, const pagella_info *info) {
     const uint32_t w = info->width;
-    const pngtrial_layout layout = info->bits == 16U ? PNGTRIAL_RGBA16 : (pngtrial_layout)any(7);
-    const uint32_t size = layout == PNGTRIAL_RGBA16 ? 8U : layout == PNGTRIAL_RGB || layout == PNGTRIAL_BGR ? 3U : 4U;
-    const int is_blue_first = layout >= PNGTRIAL_BGRA && layout <= PNGTRIAL_BGR;
-    const int has_alpha = layout == PNGTRIAL_RGBA || layout == PNGTRIAL_BGRA;
+    const pagella_layout layout = info->bits == 16U ? PAGELLA_RGBA16 : (pagella_layout)any(7);
+    const uint32_t size = layout == PAGELLA_RGBA16 ? 8U : layout == PAGELLA_RGB || layout == PAGELLA_BGR ? 3U : 4U;
+    const int is_blue_first = layout >= PAGELLA_BGRA && layout <= PAGELLA_BGR;
+    const int has_alpha = layout == PAGELLA_RGBA || layout == PAGELLA_BGRA;
     const size_t stride = (size_t)w * size + (any(2) != 0U ? 0U : any(9));
     uint8_t *mine = malloc(stride * (info->height - 1U) + (size_t)w * size);
     uint8_t *file = malloc(b->size);
     CHECK(mine != NULL && file != NULL);
     memcpy(file, b->at, b->size);
-    CHECK(pngtrial_read(file, b->size, NULL, layout, mine, stride) == PNGTRIAL_OK);
+    CHECK(pagella_read(file, b->size, NULL, layout, mine, stride) == PAGELLA_OK);
     for (uint32_t y = 0; y < info->height; ++y) {
         for (uint32_t x = 0; x < w; ++x) {
             const uint8_t *q = mine + y * stride + (size_t)x * size;
@@ -207,8 +207,8 @@ int main(int argc, char **argv) {
         const uint32_t w = 1U + any(most);
         const uint32_t h = 1U + any(most);
         bytes b = write_theirs(w, h);
-        pngtrial_info info;
-        if (pngtrial_read_info(b.at, b.size, &info) != PNGTRIAL_OK || info.width != w || info.height != h) {
+        pagella_info info;
+        if (pagella_read_info(b.at, b.size, &info) != PAGELLA_OK || info.width != w || info.height != h) {
             printf("picture %u: no sound head\n", s);
             return 1;
         }

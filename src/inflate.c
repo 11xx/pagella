@@ -155,24 +155,24 @@ static bool build(uint32_t *table, const uint8_t *lengths, uint32_t symbols, tab
 
 /* Lets entries give two or three literals where their codes are short enough. */
 static void join_literals(uint32_t *table) {
-    const uint32_t size = 1U << PT_LITERAL_BITS;
+    const uint32_t size = 1U << PAG_LITERAL_BITS;
     /* From the top down: what follows a code is found at a smaller index, which must not be joined yet. */
     for (uint32_t i = size; i-- > 0U;) {
         uint32_t e = table[i];
         uint32_t bits = e & DROP;
-        if ((e & LITERALS) == 0U || bits >= PT_LITERAL_BITS) {
+        if ((e & LITERALS) == 0U || bits >= PAG_LITERAL_BITS) {
             continue;
         }
         const uint32_t second = table[i >> bits];
         const uint32_t second_bits = second & DROP;
-        if ((second & LITERALS) == 0U || bits + second_bits > PT_LITERAL_BITS) {
+        if ((second & LITERALS) == 0U || bits + second_bits > PAG_LITERAL_BITS) {
             continue;
         }
         e = (e & 0xFF00U) | (second & 0xFF00U) << 8U;
         bits += second_bits;
         uint32_t count = 2;
         const uint32_t third = table[i >> bits];
-        if (bits < PT_LITERAL_BITS && (third & LITERALS) != 0U && bits + (third & DROP) <= PT_LITERAL_BITS) {
+        if (bits < PAG_LITERAL_BITS && (third & LITERALS) != 0U && bits + (third & DROP) <= PAG_LITERAL_BITS) {
             e |= (third & 0xFF00U) << 16U;
             bits += third & DROP;
             count = 3;
@@ -181,10 +181,11 @@ static void join_literals(uint32_t *table) {
     }
 }
 
-static const table_shape literal_shape = {.root = PT_LITERAL_BITS, .room = PT_LITERAL_ENTRIES};
-static const table_shape distance_shape = {.root = PT_DISTANCE_BITS, .room = PT_DISTANCE_ENTRIES, .may_be_short = true};
+static const table_shape literal_shape = {.root = PAG_LITERAL_BITS, .room = PAG_LITERAL_ENTRIES};
+static const table_shape distance_shape = {
+    .root = PAG_DISTANCE_BITS, .room = PAG_DISTANCE_ENTRIES, .may_be_short = true};
 
-static bool use_codes(pt_inflate *z, const uint8_t *lengths, uint32_t literals, uint32_t distances) {
+static bool use_codes(pag_inflate *z, const uint8_t *lengths, uint32_t literals, uint32_t distances) {
     if (lengths[END_SYMBOL] == 0U || !build(z->literals, lengths, literals, literal_shape, literal_entry) ||
         !build(z->distances, lengths + literals, distances, distance_shape, distance_entry)) {
         return false;
@@ -193,7 +194,7 @@ static bool use_codes(pt_inflate *z, const uint8_t *lengths, uint32_t literals, 
     return true;
 }
 
-static bool use_fixed_codes(pt_inflate *z) {
+static bool use_fixed_codes(pag_inflate *z) {
     uint8_t lengths[LITERAL_SYMBOLS + DISTANCE_SYMBOLS];
     for (uint32_t s = 0; s < LITERAL_SYMBOLS; ++s) {
         lengths[s] = (s < 144U) ? 8U : (s < 256U) ? 9U : (s < 280U) ? 7U : 8U;
@@ -202,18 +203,18 @@ static bool use_fixed_codes(pt_inflate *z) {
     return z->is_fixed || use_codes(z, lengths, LITERAL_SYMBOLS, DISTANCE_SYMBOLS);
 }
 
-static bool read_codes(pt_inflate *z) {
+static bool read_codes(pag_inflate *z) {
     static const uint8_t order[LENGTH_SYMBOLS] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
-    pt_in *in = &z->in;
-    const uint32_t literals = pt_in_take(in, 5) + 257U;
-    const uint32_t distances = pt_in_take(in, 5) + 1U;
-    const uint32_t given = pt_in_take(in, 4) + 4U;
+    pag_in *in = &z->in;
+    const uint32_t literals = pag_in_take(in, 5) + 257U;
+    const uint32_t distances = pag_in_take(in, 5) + 1U;
+    const uint32_t given = pag_in_take(in, 4) + 4U;
     if (literals > 286U || distances > 30U) {
         return false;
     }
     uint8_t short_lengths[LENGTH_SYMBOLS] = {0};
     for (uint32_t i = 0; i < given; ++i) {
-        short_lengths[order[i]] = (uint8_t)pt_in_take(in, 3);
+        short_lengths[order[i]] = (uint8_t)pag_in_take(in, 3);
     }
     uint32_t table[1 << 7];
     const table_shape shape = {.root = 7, .room = 1 << 7};
@@ -223,61 +224,61 @@ static bool read_codes(pt_inflate *z) {
     uint8_t lengths[LITERAL_SYMBOLS + DISTANCE_SYMBOLS];
     const uint32_t all = literals + distances;
     for (uint32_t i = 0; i < all;) {
-        pt_in_refill(in);
+        pag_in_refill(in);
         const uint32_t e = table[in->held & 127U];
-        pt_in_drop(in, e & DROP);
+        pag_in_drop(in, e & DROP);
         const uint32_t symbol = e >> 8U;
         if (symbol < 16U) {
             lengths[i++] = (uint8_t)symbol;
             continue;
         }
-        const uint32_t run = (symbol == 16U)   ? 3U + pt_in_take(in, 2)
-                             : (symbol == 17U) ? 3U + pt_in_take(in, 3)
-                                               : 11U + pt_in_take(in, 7);
+        const uint32_t run = (symbol == 16U)   ? 3U + pag_in_take(in, 2)
+                             : (symbol == 17U) ? 3U + pag_in_take(in, 3)
+                                               : 11U + pag_in_take(in, 7);
         if (run > all - i || (symbol == 16U && i == 0U)) {
             return false;
         }
         memset(lengths + i, (symbol == 16U) ? lengths[i - 1U] : 0, run);
         i += run;
     }
-    return !pt_in_is_over(in) && use_codes(z, lengths, literals, distances);
+    return !pag_in_is_over(in) && use_codes(z, lengths, literals, distances);
 }
 
 /* Drops the rest of a byte and reads how long a stored block is. */
-static bool begin_stored(pt_inflate *z) {
-    pt_in *in = &z->in;
-    pt_in_drop(in, in->count & 7U);
-    const uint32_t length = pt_in_take(in, 16);
-    const uint32_t check = pt_in_take(in, 16);
+static bool begin_stored(pag_inflate *z) {
+    pag_in *in = &z->in;
+    pag_in_drop(in, in->count & 7U);
+    const uint32_t length = pag_in_take(in, 16);
+    const uint32_t check = pag_in_take(in, 16);
     z->stored = length;
-    return (length ^ check) == 0xFFFFU && !pt_in_is_over(in);
+    return (length ^ check) == 0xFFFFU && !pag_in_is_over(in);
 }
 
-static bool begin_block(pt_inflate *z) {
+static bool begin_block(pag_inflate *z) {
     if (z->is_last) {
-        z->block = PT_ENDED;
+        z->block = PAG_ENDED;
         return true;
     }
-    z->is_last = pt_in_take(&z->in, 1) != 0U;
-    const uint32_t kind = pt_in_take(&z->in, 2);
+    z->is_last = pag_in_take(&z->in, 1) != 0U;
+    const uint32_t kind = pag_in_take(&z->in, 2);
     if (kind == 0U) {
-        z->block = PT_STORED;
+        z->block = PAG_STORED;
         return begin_stored(z);
     }
-    z->block = PT_CODED;
+    z->block = PAG_CODED;
     const bool is_fine = (kind == 1U) ? use_fixed_codes(z) : (kind == 2U && read_codes(z));
     z->is_fixed = kind == 1U && is_fine;
-    return is_fine && !pt_in_is_over(&z->in);
+    return is_fine && !pag_in_is_over(&z->in);
 }
 
-static bool copy_stored(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    pt_in *in = &z->in;
+static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+    pag_in *in = &z->in;
     size_t pos = *at;
     for (; z->stored > 0U && in->count >= 8U && pos < limit; --z->stored) { /* what was taken in advance */
         out[pos++] = (uint8_t)in->held;
-        pt_in_drop(in, 8);
+        pag_in_drop(in, 8);
     }
-    if (pt_in_is_over(in)) {
+    if (pag_in_is_over(in)) {
         return false;
     }
     if (z->stored > 0U && pos < limit) {
@@ -294,7 +295,7 @@ static bool copy_stored(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
         z->stored -= (uint32_t)count;
     }
     *at = pos;
-    z->block = (z->stored == 0U) ? PT_NO_BLOCK : PT_STORED;
+    z->block = (z->stored == 0U) ? PAG_NO_BLOCK : PAG_STORED;
     return true;
 }
 
@@ -319,60 +320,60 @@ static inline void copy_back(uint8_t *to, size_t distance, size_t length) {
     } while (to < stop);
 }
 
-static inline __attribute__((always_inline)) bool read_coded(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    pt_in in = z->in;
+static inline __attribute__((always_inline)) bool read_coded(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+    pag_in in = z->in;
     size_t pos = *at;
     bool is_fine = true;
-    const uint64_t mask = (1U << PT_LITERAL_BITS) - 1U;
+    const uint64_t mask = (1U << PAG_LITERAL_BITS) - 1U;
     while (pos < limit) {
-        pt_in_refill(&in);
+        pag_in_refill(&in);
         uint32_t e = z->literals[in.held & mask];
         if ((e & LITERALS) != 0U) {
             uint32_t some = e >> 8U;
             memcpy(out + pos, &some, 4);
             pos += e >> COUNT_SHIFT & 3U;
-            pt_in_drop(&in, e & DROP);
+            pag_in_drop(&in, e & DROP);
             e = z->literals[in.held & mask];
             if ((e & LITERALS) != 0U) {
                 some = e >> 8U;
                 memcpy(out + pos, &some, 4);
                 pos += e >> COUNT_SHIFT & 3U;
-                pt_in_drop(&in, e & DROP);
+                pag_in_drop(&in, e & DROP);
                 e = z->literals[in.held & mask];
                 if ((e & LITERALS) != 0U) {
                     some = e >> 8U;
                     memcpy(out + pos, &some, 4);
                     pos += e >> COUNT_SHIFT & 3U;
-                    pt_in_drop(&in, e & DROP);
+                    pag_in_drop(&in, e & DROP);
                     continue;
                 }
             }
-            pt_in_refill(&in);
+            pag_in_refill(&in);
         }
         if (__builtin_expect((e & SPECIAL) != 0U, 0)) {
             if ((e & DEEPER) != 0U) {
-                pt_in_drop(&in, PT_LITERAL_BITS);
+                pag_in_drop(&in, PAG_LITERAL_BITS);
                 e = z->literals[(e >> 16U) + (uint32_t)(in.held & ((1U << (e >> 10U & 15U)) - 1U))];
             }
             if ((e & LITERALS) != 0U) {
                 out[pos++] = (uint8_t)(e >> 8U);
-                pt_in_drop(&in, e & DROP);
+                pag_in_drop(&in, e & DROP);
                 continue;
             }
             if ((e & SPECIAL) != 0U) {
-                pt_in_drop(&in, e & DROP);
+                pag_in_drop(&in, e & DROP);
                 is_fine = (e & END) != 0U;
-                z->block = PT_NO_BLOCK;
+                z->block = PAG_NO_BLOCK;
                 break;
             }
         }
         const uint32_t length =
             (e >> 16U) + ((uint32_t)(in.held & ((UINT64_C(1) << (e & DROP)) - 1U)) >> (e >> 8U & DROP));
-        pt_in_drop(&in, e & DROP);
-        e = z->distances[in.held & ((1U << PT_DISTANCE_BITS) - 1U)];
+        pag_in_drop(&in, e & DROP);
+        e = z->distances[in.held & ((1U << PAG_DISTANCE_BITS) - 1U)];
         if (__builtin_expect((e & SPECIAL) != 0U, 0)) {
             if ((e & DEEPER) != 0U) {
-                pt_in_drop(&in, PT_DISTANCE_BITS);
+                pag_in_drop(&in, PAG_DISTANCE_BITS);
                 e = z->distances[(e >> 16U) + (uint32_t)(in.held & ((1U << (e >> 10U & 15U)) - 1U))];
             }
             if ((e & SPECIAL) != 0U) {
@@ -382,7 +383,7 @@ static inline __attribute__((always_inline)) bool read_coded(pt_inflate *z, uint
         }
         const uint32_t distance =
             (e >> 16U) + ((uint32_t)(in.held & ((UINT64_C(1) << (e & DROP)) - 1U)) >> (e >> 8U & DROP));
-        pt_in_drop(&in, e & DROP);
+        pag_in_drop(&in, e & DROP);
         if (distance > pos) {
             is_fine = false;
             break;
@@ -392,40 +393,40 @@ static inline __attribute__((always_inline)) bool read_coded(pt_inflate *z, uint
     }
     z->in = in;
     *at = pos;
-    return is_fine && !pt_in_is_over(&in);
+    return is_fine && !pag_in_is_over(&in);
 }
 
-#if PT_X86
-static PT_AVX2 bool read_coded_avx2(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+#if PAG_X86
+static PAG_AVX2 bool read_coded_avx2(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     return read_coded(z, out, at, limit);
 }
 #endif
 
-static bool read_coded_plain(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+static bool read_coded_plain(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     return read_coded(z, out, at, limit);
 }
 
-static bool go_on(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     switch (z->block) {
-    case PT_NO_BLOCK:
+    case PAG_NO_BLOCK:
         return begin_block(z);
-    case PT_STORED:
+    case PAG_STORED:
         return copy_stored(z, out, at, limit);
-    case PT_CODED:
-#if PT_X86
-        if (pt_cpu_has_avx2()) {
+    case PAG_CODED:
+#if PAG_X86
+        if (pag_cpu_has_avx2()) {
             return read_coded_avx2(z, out, at, limit);
         }
 #endif
         return read_coded_plain(z, out, at, limit);
-    case PT_ENDED:
+    case PAG_ENDED:
         break;
     }
     return true;
 }
 
-bool pt_inflate_until(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    while (z->block != PT_ENDED && *at < limit) {
+bool pag_inflate_until(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+    while (z->block != PAG_ENDED && *at < limit) {
         if (!go_on(z, out, at, limit)) {
             return false;
         }
@@ -433,11 +434,11 @@ bool pt_inflate_until(pt_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     return true;
 }
 
-bool pt_inflate_finish(pt_inflate *z, uint8_t *out, size_t at) {
+bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at) {
     size_t end = at;
-    while (z->block != PT_ENDED) {
-        const pt_in *in = &z->in;
-        if (z->block == PT_NO_BLOCK && !z->is_last && in->next == in->end && in->count == in->behind) {
+    while (z->block != PAG_ENDED) {
+        const pag_in *in = &z->in;
+        if (z->block == PAG_NO_BLOCK && !z->is_last && in->next == in->end && in->count == in->behind) {
             return true;
         }
         if (!go_on(z, out, &end, at + 1U) || end > at) {
@@ -447,12 +448,12 @@ bool pt_inflate_finish(pt_inflate *z, uint8_t *out, size_t at) {
     return true;
 }
 
-bool pt_inflate_trailer(pt_inflate *z, uint32_t *value) {
-    pt_in *in = &z->in;
-    pt_in_drop(in, in->count & 7U);
+bool pag_inflate_trailer(pag_inflate *z, uint32_t *value) {
+    pag_in *in = &z->in;
+    pag_in_drop(in, in->count & 7U);
     *value = 0;
     for (int i = 0; i < 4; ++i) {
-        *value = *value << 8U | pt_in_take(in, 8);
+        *value = *value << 8U | pag_in_take(in, 8);
     }
-    return !pt_in_is_over(in);
+    return !pag_in_is_over(in);
 }

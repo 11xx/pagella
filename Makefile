@@ -14,7 +14,7 @@ STRICT = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wshadow -W
 FLAGS = $(STRICT) $(CFLAGS) $(WERROR) -ffp-contract=off -Iinclude -Isrc -fvisibility=hidden -pthread -MMD -MP
 SANITIZERS = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 OBJECTS = $(patsubst src/%.c,$(OUT)/src/%.o,$(wildcard src/*.c))
-LIBRARY = $(OUT)/libpngtrial.a
+LIBRARY = $(OUT)/libpagella.a
 
 all: $(LIBRARY)
 
@@ -66,7 +66,7 @@ check-threads:
 	$(MAKE) --no-print-directory OUT=$(OUT)/thread WERROR=-Werror CFLAGS='-O1 -g -fsanitize=thread' \
 	    RANDOM_COUNT=300 $(OUT)/thread/random.txt
 check-header:
-	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pngtrial.h
+	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pagella.h
 
 # Lets clang's libFuzzer look for files that reach new code, for this many seconds.
 FUZZ_SECONDS ?= 600
@@ -86,13 +86,13 @@ $(OUT)/tests/race: tests/race.c $(LIBRARY) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(FLAGS) -D_GNU_SOURCE -I$(TITELLUS)/bench $< $(LIBRARY) -o $@ -lpng -lm
 
-install: $(LIBRARY) $(OUT)/pngtrial.pc
+install: $(LIBRARY) $(OUT)/pagella.pc
 	install -d $(DESTDIR)$(INCLUDEDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR)
-	install -m 644 include/pngtrial.h $(DESTDIR)$(INCLUDEDIR)/
+	install -m 644 include/pagella.h $(DESTDIR)$(INCLUDEDIR)/
 	install -m 644 $(LIBRARY) $(DESTDIR)$(LIBDIR)/
-	install -m 644 $(OUT)/pngtrial.pc $(DESTDIR)$(PKGCONFIGDIR)/
+	install -m 644 $(OUT)/pagella.pc $(DESTDIR)$(PKGCONFIGDIR)/
 
-$(OUT)/pngtrial.pc: pngtrial.pc.in VERSION Makefile always
+$(OUT)/pagella.pc: pagella.pc.in VERSION Makefile always
 	@mkdir -p $(@D)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|' \
 	    -e 's|@VERSION@|$(VERSION)|' $< > $@

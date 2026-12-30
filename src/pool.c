@@ -7,28 +7,28 @@
 #include <pthread.h>
 
 typedef struct helper {
-    pt_pool *pool;
+    pag_pool *pool;
     uint32_t worker;
     pthread_t thread;
 } helper;
 
-struct pt_pool {
+struct pag_pool {
     uint32_t threads;
     uint32_t started; /* helpers */
     pthread_mutex_t lock; /* guards what follows, but for next */
     pthread_cond_t wake;
     pthread_cond_t done;
-    pt_task task;
+    pag_task task;
     void *context;
     uint32_t count;
     uint32_t run; /* how many there have been */
     uint32_t busy; /* helpers that have not finished this one */
     bool is_closing;
     _Atomic uint32_t next;
-    helper helpers[PT_MOST_THREADS];
+    helper helpers[PAG_MOST_THREADS];
 };
 
-static void work(pt_pool *pool, pt_task task, void *context, uint32_t count, uint32_t worker) {
+static void work(pag_pool *pool, pag_task task, void *context, uint32_t count, uint32_t worker) {
     for (;;) {
         const uint32_t index = atomic_fetch_add_explicit(&pool->next, 1U, memory_order_relaxed);
         if (index >= count) {
@@ -40,7 +40,7 @@ static void work(pt_pool *pool, pt_task task, void *context, uint32_t count, uin
 
 static void *help(void *arg) {
     const helper *self = arg;
-    pt_pool *pool = self->pool;
+    pag_pool *pool = self->pool;
     uint32_t seen = 0;
     pthread_mutex_lock(&pool->lock);
     for (;;) {
@@ -51,7 +51,7 @@ static void *help(void *arg) {
             break;
         }
         seen = pool->run;
-        const pt_task task = pool->task;
+        const pag_task task = pool->task;
         void *context = pool->context;
         const uint32_t count = pool->count;
         pthread_mutex_unlock(&pool->lock);
@@ -66,12 +66,12 @@ static void *help(void *arg) {
     return NULL;
 }
 
-pt_pool *pt_pool_open(uint32_t threads) {
-    pt_pool *pool = calloc(1, sizeof *pool);
+pag_pool *pag_pool_open(uint32_t threads) {
+    pag_pool *pool = calloc(1, sizeof *pool);
     if (pool == NULL) {
         return NULL;
     }
-    threads = (threads > PT_MOST_THREADS) ? PT_MOST_THREADS : threads;
+    threads = (threads > PAG_MOST_THREADS) ? PAG_MOST_THREADS : threads;
     pthread_mutex_init(&pool->lock, NULL);
     pthread_cond_init(&pool->wake, NULL);
     pthread_cond_init(&pool->done, NULL);
@@ -87,7 +87,7 @@ pt_pool *pt_pool_open(uint32_t threads) {
     return pool;
 }
 
-void pt_pool_close(pt_pool *pool) {
+void pag_pool_close(pag_pool *pool) {
     if (pool == NULL) {
         return;
     }
@@ -104,11 +104,11 @@ void pt_pool_close(pt_pool *pool) {
     free(pool);
 }
 
-uint32_t pt_pool_threads(const pt_pool *pool) {
+uint32_t pag_pool_threads(const pag_pool *pool) {
     return pool->threads;
 }
 
-void pt_pool_run(pt_pool *pool, uint32_t count, pt_task task, void *context) {
+void pag_pool_run(pag_pool *pool, uint32_t count, pag_task task, void *context) {
     if (count <= 1U || pool->started == 0U) {
         for (uint32_t i = 0; i < count; ++i) {
             task(context, 0, i);
