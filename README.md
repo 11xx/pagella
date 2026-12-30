@@ -4,20 +4,20 @@ Saves and opens PNG files several times faster than libpng, and makes them a lit
 
 | 25 screens, documents, maps and photos | Size | Save | Open |
 |---|---:|---:|---:|
-| pngtrial, 8 threads | 420 kB | SAVE8 ms | OPEN8 ms |
-| pngtrial, 1 thread | 420 kB | SAVE1 ms | OPEN1 ms |
-| image-png (Rust) | 454 kB | IMGW ms | IMGR ms |
-| libpng with zlib-ng | 452 kB | NGW ms | NGR ms |
-| libpng with zlib | 458 kB | ZW ms | ZR ms |
-| fpnge | 638 kB | FW ms | FR ms |
+| pngtrial, 8 threads | 420 kB | 4.4 ms | 2.2 ms |
+| pngtrial, 1 thread | 420 kB | 10.3 ms | 6.2 ms |
+| image-png (Rust) | 454 kB | 24.3 ms | 7.9 ms |
+| libpng with zlib-ng | 452 kB | 53.2 ms | 8.4 ms |
+| libpng with zlib | 458 kB | 111.6 ms | 22.5 ms |
+| fpnge | 638 kB | 2.4 ms | 8.6 ms |
 
-These are averages, each call in a new process. libpng and image-png run at their usual level, fpnge at level 4. fpnge saves faster than anything else, for files half as large again.
+These are averages, each call in a new process. libpng and image-png run at their usual level, fpnge at level 4. fpnge saves faster than the others, but its files are half as large again.
 
 You get a normal `.png` file that every program can open. On photos it is as small as libpng's, on desktops and maps about 5% larger.
 
 ## Files from other programs
 
-PNG files from anywhere open faster too. On one thread, libpng's own files take FOREIGN times as long with libpng and zlib as with this library.
+PNG files from anywhere open faster too. On one thread, libpng's own files take about four times as long with libpng and zlib as with this library.
 
 Files that it wrote itself open on several threads. They are cut into pieces that can be read on their own, and a small extra chunk says so. Other programs skip that chunk.
 
