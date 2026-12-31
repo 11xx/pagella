@@ -110,13 +110,16 @@ static uint32_t rows_of(const job *j, uint32_t index) {
     return (index + 1U == j->count) ? j->p->height - y : j->piece_rows;
 }
 
-/* What each thread has: rows of the file, a room, one or two chunks, and rows of a source. All have spare bytes. */
-static size_t lines_room(const job *j) {
-    return PAG_DEFLATE_AROUND + j->piece_rows * j->line + PAG_DEFLATE_AROUND;
+/*
+ * What each thread has: rows of the file, a room, one or two chunks, and rows of a source. All have spare bytes. Their
+ * sum can be larger than the memory of a machine with 32 bits.
+ */
+static uint64_t lines_room(const job *j) {
+    return PAG_DEFLATE_AROUND + (uint64_t)j->piece_rows * j->line + PAG_DEFLATE_AROUND;
 }
 
-static size_t coded_room(const job *j) {
-    return PAG_CHUNK_HEAD + NUMBER + PAG_ZLIB_HEAD + pag_deflate_bound(j->piece_rows * j->line) + PAG_ADLER +
+static uint64_t coded_room(const job *j) {
+    return PAG_CHUNK_HEAD + NUMBER + PAG_ZLIB_HEAD + (uint64_t)pag_deflate_bound(j->piece_rows * j->line) + PAG_ADLER +
            PAG_CHUNK_END;
 }
 
@@ -252,10 +255,14 @@ pagella_status pag_pieces_write(const pag_pieces *p, uint32_t *chunks) {
     }
     j.piece_rows = (rows == 0U) ? 1U : (rows < p->height) ? (uint32_t)rows : p->height;
     j.count = (p->height - 1U) / j.piece_rows + 1U;
-    const size_t coded = coded_room(&j) * (p->is_thorough ? 2U : 1U);
-    const size_t share = lines_room(&j) + pag_rows_room(p->plan) + coded + j.piece_rows * j.given;
-    j.share = (share + 2U * PAG_DEFLATE_AROUND - 1U) & ~(size_t)(PAG_DEFLATE_AROUND - 1);
+    const uint64_t coded = coded_room(&j) * (p->is_thorough ? 2U : 1U);
+    const uint64_t given = (uint64_t)j.piece_rows * j.given;
+    const uint64_t share = lines_room(&j) + pag_rows_room(p->plan) + coded + given + 2U * PAG_DEFLATE_AROUND;
     const uint32_t threads = pag_threads_for(SLOWER * (uint64_t)p->height * j.line, p->threads, j.count);
+    if (share > SIZE_MAX / threads) {
+        return PAGELLA_NO_MEMORY;
+    }
+    j.share = (size_t)share & ~(size_t)(PAG_DEFLATE_AROUND - 1);
     j.places = threads * WAITING;
     j.memory = malloc(threads * j.share);
     j.waiting = calloc(j.places, sizeof *j.waiting);

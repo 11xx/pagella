@@ -73,6 +73,6 @@ typedef enum pag_way {
  */
 bool pag_rows_filter(const pag_plan *plan, pag_way way, const uint8_t *pixels, size_t stride, uint32_t count,
                      uint8_t *lines, uint8_t *room);
-size_t pag_rows_room(const pag_plan *plan);
+uint64_t pag_rows_room(const pag_plan *plan);
 
 #endif

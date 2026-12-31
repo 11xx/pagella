@@ -880,9 +880,9 @@ static bool fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_
     return true;
 }
 
-size_t pag_rows_room(const pag_plan *l) {
-    const size_t row = (l->row_bytes > l->width) ? l->row_bytes : l->width;
-    const size_t other = (l->is_deep && l->has_few_colours) ? (size_t)l->width * 4U : row;
+uint64_t pag_rows_room(const pag_plan *l) {
+    const uint64_t row = (l->row_bytes > l->width) ? l->row_bytes : l->width;
+    const uint64_t other = (l->is_deep && l->has_few_colours) ? (uint64_t)l->width * 4U : row;
     return row + PAG_ROWS_BEHIND + ((other > row) ? other : row) + PAG_ROWS_BEHIND;
 }
 

@@ -1,5 +1,5 @@
 /* traps: files made by hand, each for one place of the reader where a small lie could do harm, or where a rare truth
- * could be taken for a lie. */
+ * could be taken for a lie. And a picture that is too wide for some machines. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,6 +95,25 @@ static void play_wide(void) {
     const pagella_options options = {.memory = 1U << 20U};
     CHECK(pagella_player_open(f.at, f.size, &options, PAGELLA_GREY, &player) == PAGELLA_TOO_LARGE);
     free(f.at);
+}
+
+static bool draw_nothing(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    (void)context, (void)first_row;
+    memset(pixels, 0, rows * stride);
+    return true;
+}
+
+static bool drop_bytes(void *context, const uint8_t *data, size_t size) {
+    (void)context, (void)data, (void)size;
+    return true;
+}
+
+/* A row for which each thread needs a bit more than 2^32 bytes, which are few for a careless machine of 32 bits. */
+static void write_wide(void) {
+    const pagella_rows rows = {.read = draw_nothing, .width = 108000000, .height = 1, .layout = PAGELLA_RGBA16};
+    if (sizeof(size_t) == 4U) { /* others may have that much */
+        CHECK(pagella_write_rows(&rows, NULL, &(pagella_sink){drop_bytes, NULL}) == PAGELLA_NO_MEMORY);
+    }
 }
 
 /* A stream of one stored block, behind some bytes. */
@@ -292,8 +311,8 @@ static void forgive(void) {
 
 /* With a number it runs only that one of the cases. */
 int main(int argc, char **argv) {
-    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide, see_through_colours, end_alone, read_strange_text,
-                                   name_all_colours,      forgive};
+    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide,        write_wide, see_through_colours, end_alone,
+                                   read_strange_text,     name_all_colours, forgive};
     for (int i = 0; i < (int)(sizeof cases / sizeof *cases); ++i) {
         if (argc < 2 || atoi(argv[1]) == i) {
             cases[i]();
