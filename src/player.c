@@ -251,7 +251,7 @@ static pagella_status find_frame(pagella_player *p, frame *f, chunk *c) {
             return has_frame ? PAGELLA_OK : PAGELLA_DAMAGED;
         } else if (pag_is_named(c->at, "IDAT")) {
             if (has_frame) {
-                return PAGELLA_OK;
+                return (p->count == 0U) ? PAGELLA_OK : PAGELLA_DAMAGED; /* these are pixels of the first one only */
             }
         } else if (pag_is_named(c->at, "IEND")) {
             return PAGELLA_DAMAGED; /* there are fewer frames than the file says */

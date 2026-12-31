@@ -9,6 +9,7 @@
 #include <png.h>
 
 #include "check.h"
+#include "chunks.h"
 #include "layouts.h"
 #include "pagella.h"
 #include "sums.h"
@@ -484,11 +485,44 @@ static void refuse(void) {
     pagella_free(file);
 }
 
+/* A second frame whose pixels stand in a chunk for the first one, and that wants the place back as it was. */
+static void refuse_second_pixels(void) {
+    uint8_t pixels[16] = {1, 2, 3, 255};
+    const pagella_picture picture = {.pixels = pixels, .stride = 8, .width = 2, .height = 2, .layout = PAGELLA_RGBA};
+    uint8_t *still = NULL;
+    size_t size = 0;
+    CHECK(pagella_write(&picture, NULL, &still, &size) == PAGELLA_OK);
+    size_t at = 33;
+    while (memcmp(still + at + 4, "IDAT", 4) != 0) {
+        at += pag_number(still + at) + 12U;
+    }
+    const size_t front = at;
+    const size_t length = pag_number(still + at) + 12U;
+    bytes b = {0};
+    add(&b, still, front);
+    add_chunk(&b, "acTL", (const uint8_t[8]){[3] = 2}, 8, NULL);
+    uint8_t frame_chunk[22] = {[3] = 2, [7] = 2, [17] = 1, [20] = 2};
+    for (uint32_t n = 0; n < 2U; ++n) {
+        add_chunk(&b, "fcTL", frame_chunk, sizeof frame_chunk, &n);
+        add(&b, still + at, length);
+    }
+    add(&b, still + size - 12U, 12);
+    pagella_player *player = NULL;
+    pagella_shown shown;
+    CHECK(pagella_player_open(b.at, b.size, NULL, PAGELLA_RGBA, &player) == PAGELLA_OK);
+    CHECK(pagella_player_next(player, pixels, 8, &shown) == PAGELLA_OK);
+    CHECK(pagella_player_next(player, pixels, 8, &shown) == PAGELLA_DAMAGED);
+    pagella_player_close(player);
+    pagella_free(still);
+    free(b.at);
+}
+
 int main(int argc, char **argv) {
     const uint32_t first = argc > 1 ? (uint32_t)atoi(argv[1]) : 0;
     const uint32_t count = argc > 2 ? (uint32_t)atoi(argv[2]) : 300;
     uint64_t sum = UINT64_C(0xCBF29CE484222325);
     refuse();
+    refuse_second_pixels();
     for (uint32_t n = first; n < first + count; ++n) {
         state = n * UINT64_C(0x9E3779B97F4A7C15) + 11U;
         any(2);
