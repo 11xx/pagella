@@ -14,10 +14,11 @@
 
 enum {
     WINDOW = 32768,
+    MOST_STEP = 8, /* bytes of a pixel */
     AT_ONCE = 16, /* bytes that are compared at once */
     TAKEN = 12, /* a copy of this length is taken without weighing it */
     WAYS = 2, /* places that are kept for two pixels */
-    MOST_KEY_BITS = 13,
+    MOST_KEY_BITS = 12,
     LEAST_KEY_BITS = 8,
     REMEMBERED = 300, /* of copies up to this length, all pixels are remembered */
     MOST_COPY = 1 << 16, /* that is found at once */
@@ -26,6 +27,7 @@ enum {
     STRETCH = 1024, /* bytes that are weighed together */
     SPARE_STEPS = STRETCH / 3 + MOST_COPY / 255 + 2, /* most that a stretch and a copy behind it can take */
     CANDIDATES = 3 + WAYS,
+    FEW_CANDIDATES = 3, /* for filtered rows, whose copies are few and short */
     COPIED = 4, /* bits for each byte that a taken copy is thought to save */
     WORTH = 12, /* a search has to save one part in so many, */
     MOST_VAIN = 15, /* or up to so many stretches are passed without one */
@@ -35,8 +37,12 @@ enum {
     LEAST_PRICE = BIT,
     MOST_PRICE = 14 * BIT,
     NEVER = 1 << 20,
-    SOME_NEAR_SYMBOL = 9, /* stands for all distances up to PRICED_ALIKE */
+    SOME_NEAR_SYMBOL = 9, /* stands for all distances up to PRICED_ALIKE, */
+    NEXT_NEAR_SYMBOL = 12, /* and this one for as many behind them */
+    FAR = 4096, /* stands for the distances of most copies that are no neighbours */
+    DEAR = 4, /* by one part in so many */
     PRICED_ALIKE = 64, /* so many distances next to each other */
+    PRICES = (1 << 16) / PRICED_ALIKE,
     SETTLED = 256, /* steps after which prices are made anew */
     FEW = 2, /* copies of each length that filtered rows are thought to begin with */
     KNOWN = 1024, /* what a block passes on to the next counts as so many symbols */
@@ -62,12 +68,14 @@ struct pag_steps {
     size_t all_literals; /* of the block */
     uint32_t priced; /* steps when the prices were made */
     uint32_t key_bits;
+    uint32_t least; /* bytes of a copy from far away that may be cheaper than literals */
+    bool is_filtered; /* most rows of the piece */
     uint32_t vain; /* stretches to pass without a search after the next one that gains little */
     uint64_t literal_price[256];
     uint64_t length_price[AT_ONCE + 1]; /* and what the length adds to the end and length of a way */
     uint64_t distance_price[PAG_DISTANCE_SYMBOLS];
-    uint64_t far_price[WINDOW / PRICED_ALIKE]; /* nearly the same, from the upper bits of a distance less 1 */
-    uint64_t way[STRETCH + 2 * AT_ONCE];
+    uint64_t far_price[PRICES]; /* nearly the same, from the upper bits of a distance less 1 */
+    uint64_t way[STRETCH + 3 * AT_ONCE];
     uint16_t one[1 << MOST_KEY_BITS]; /* the last place of each pixel, without its upper bits */
     uint32_t two[1 << MOST_KEY_BITS]; /* the last two of each pair of pixels, the newer one lowest */
 };
@@ -84,6 +92,9 @@ pag_steps *pag_steps_new(size_t most) {
     pag_steps *s = malloc(sizeof *s);
     const size_t room = most / 3U + SPARE_STEPS + 1U;
     if (s != NULL) {
+        for (uint32_t i = 0; i < PRICES; ++i) {
+            s->far_price[i] = (uint64_t)NEVER << PRICE_AT; /* those behind the window stay so */
+        }
         s->room = (room < BLOCK_STEPS) ? (uint32_t)room : BLOCK_STEPS;
         s->list = malloc(s->room * sizeof *s->list);
         if (s->list == NULL) {
@@ -128,7 +139,7 @@ static bool is_mostly_filtered(const pag_lines *l) {
  * they would be used and so stay cheap, which takes long and saves nothing.
  */
 static void guess_counts(pag_steps *s) {
-    const bool is_filtered = is_mostly_filtered(&s->lines);
+    const bool is_filtered = s->is_filtered;
     for (uint32_t i = 0; i < PAG_END_SYMBOL; ++i) {
         const uint32_t size = (i < 128U) ? i : 256U - i;
         s->known_literal[i] = is_filtered ? 1U + 256U / (4U + size) : 4U;
@@ -153,6 +164,7 @@ void pag_steps_begin(pag_steps *s, const pag_lines *lines) {
     memset(s->one, 0, sizeof *s->one << s->key_bits);
     memset(s->two, 0, sizeof *s->two << s->key_bits);
     s->vain = 0;
+    s->is_filtered = is_mostly_filtered(lines);
     guess_counts(s);
     clear_block(s);
 }
@@ -204,7 +216,17 @@ static inline void price_all(const uint32_t *freq, uint32_t count, uint32_t tota
     }
 }
 
-static inline __attribute__((always_inline)) void make_prices(pag_steps *s) {
+/* From how many bytes on a copy from far away can be cheaper than literals, which are thought to be a bit dear. */
+static uint32_t least_length(const pag_steps *s, uint64_t literals, uint64_t count) {
+    const uint64_t far = s->far_price[FAR / PRICED_ALIKE] >> PRICE_AT;
+    uint32_t n = 3;
+    while (n < 8U && ((s->length_price[n] >> PRICE_AT) + far) * DEAR * count > n * literals * (DEAR + 1U)) {
+        ++n;
+    }
+    return n;
+}
+
+static __attribute__((noinline)) void make_prices(pag_steps *s) {
     uint32_t freq[PAG_LITERAL_SYMBOLS];
     int32_t prices[PAG_LITERAL_SYMBOLS];
     uint32_t total = 0;
@@ -218,7 +240,11 @@ static inline __attribute__((always_inline)) void make_prices(pag_steps *s) {
         total += freq[i];
     }
     price_all(freq, PAG_LITERAL_SYMBOLS, total, prices);
+    uint64_t literals = 0;
+    uint64_t count = 1;
     for (uint32_t i = 0; i < 256U; ++i) {
+        literals += (uint64_t)freq[i] * (uint32_t)prices[i];
+        count += freq[i];
         s->literal_price[i] = (uint64_t)(uint32_t)prices[i] << PRICE_AT;
     }
     for (uint32_t n = 0; n <= AT_ONCE; ++n) {
@@ -237,9 +263,15 @@ static inline __attribute__((always_inline)) void make_prices(pag_steps *s) {
         s->distance_price[i] = (uint64_t)((uint32_t)prices[i] + BIT * pag_distance_more(i)) << PRICE_AT;
     }
     s->far_price[0] = s->distance_price[SOME_NEAR_SYMBOL];
-    for (uint32_t i = 1; i < WINDOW / PRICED_ALIKE; ++i) {
-        s->far_price[i] = s->distance_price[pag_distance_symbol(i * PRICED_ALIKE)];
+    s->far_price[1] = s->distance_price[NEXT_NEAR_SYMBOL];
+    for (uint32_t i = NEXT_NEAR_SYMBOL + 2U; i < PAG_DISTANCE_SYMBOLS; ++i) {
+        const uint32_t first = (pag_distance_base[i] - 1U) / PRICED_ALIKE;
+        const uint32_t end = first + (1U << pag_distance_more(i)) / PRICED_ALIKE;
+        for (uint32_t k = first; k < end; ++k) {
+            s->far_price[k] = s->distance_price[i];
+        }
     }
+    s->least = least_length(s, literals, count);
     s->priced = s->block.count;
 }
 
@@ -394,23 +426,17 @@ static inline uint32_t key_of_two(const pag_steps *s, uint64_t v, size_t step) {
     return (uint32_t)((v << ((step == 3U) ? 16U : 0U)) * UINT64_C(0x9E3779B97F4A7C15) >> (64U - s->key_bits));
 }
 
-/* Places where the first bytes stood before, by their distances. */
+/* Places where the first bytes stood before, by their distances: left, above, those of the pair and the last one. */
 typedef struct candidates {
     uint32_t distance[CANDIDATES], length[CANDIDATES];
 } candidates;
 
-/* A copy of up to AT_ONCE bytes; none when the distance is too long or 0. */
-static inline uint32_t short_length(const uint8_t *p, uint32_t distance, uint32_t most) {
-    const uint32_t n = same_bytes(p, p - distance);
-    return (distance - 1U >= WINDOW) ? 0U : (n < most) ? n : most;
-}
-
 /* The longest one; the first of those that are equally long. */
-static copy longest_of(const candidates *c, const uint8_t *p, size_t most) {
+static copy longest_of(const candidates *c, int many, const uint8_t *p, size_t most) {
     copy best = {0};
-    for (int k = 0; k < CANDIDATES; ++k) {
+    for (int k = 0; k < many; ++k) {
         const uint8_t *from = p - c->distance[k];
-        size_t n = c->length[k];
+        size_t n = (c->distance[k] - 1U < WINDOW) ? c->length[k] : 0U;
         if (n == AT_ONCE && best.length >= AT_ONCE) { /* has it a chance to be longer? */
             const size_t back = best.length + 1U - AT_ONCE;
             n = (best.length < most && same_bytes(p + back, from + back) == AT_ONCE) ? n : 0U;
@@ -427,60 +453,74 @@ static copy longest_of(const candidates *c, const uint8_t *p, size_t most) {
 
 /* The two copies whose distance is always the same, and what those cost. */
 typedef struct neighbours {
-    uint32_t left, above; /* 0 without one */
+    uint32_t left, above; /* the same where there is none above */
     uint64_t left_price, above_price;
 } neighbours;
 
 static inline uint64_t neighbour_price(const pag_steps *s, uint32_t distance) {
-    return (distance != 0U) ? s->distance_price[pag_distance_symbol(distance - 1U)] + distance - 1U : 0U;
+    return s->distance_price[pag_distance_symbol(distance - 1U)] + distance - 1U;
 }
 
+/* Those of 0 and beyond the window, too, which cost more than any way. */
 static inline uint64_t far_price(const pag_steps *s, uint32_t distance) {
-    const uint32_t less = (distance - 1U) & (WINDOW - 1U);
+    const uint32_t less = (distance - 1U) & 0xFFFFU;
     return s->far_price[less / PRICED_ALIKE] + less;
 }
 
 static inline neighbours neighbours_of(const pag_steps *s, size_t at) {
     const pag_lines *l = &s->lines;
-    neighbours n = {
-        .left = (at >= l->step) ? (uint32_t)l->step : 0U,
-        .above = (at >= l->line && l->line <= WINDOW) ? (uint32_t)l->line : 0U,
-    };
+    neighbours n = {.left = (uint32_t)l->step};
+    n.above = (at >= l->line && l->line <= WINDOW) ? (uint32_t)l->line : n.left;
     n.left_price = neighbour_price(s, n.left);
     n.above_price = neighbour_price(s, n.above);
     return n;
 }
 
-/*
- * Weighs all copies that begin here, and remembers the place. way is that of the first byte; base is its price and where
- * it stands. Gives the length of the longest one.
- */
-static inline __attribute__((always_inline)) uint32_t weigh(pag_steps *s, const neighbours *near, const uint8_t *p,
-                                                            size_t at, uint64_t *way, uint64_t base, candidates *c,
-                                                            size_t step) {
-    const uint32_t most = (s->lines.size - at < AT_ONCE) ? (uint32_t)(s->lines.size - at) : AT_ONCE;
-    const uint64_t v = load_within(&s->lines, at);
-    uint16_t *one = &s->one[key_of_one(s, v, step)];
+/* Looks up where this pixel and the one behind it stood before, and remembers the place. */
+static inline __attribute__((always_inline)) void look_up(pag_steps *s, const neighbours *near, uint64_t v, size_t at,
+                                                          candidates *c, size_t step, int many) {
     uint32_t *two = &s->two[key_of_two(s, v, step)];
     uint32_t places = *two;
     c->distance[0] = near->left;
     c->distance[1] = near->above;
-    c->distance[2] = (uint16_t)(at - *one);
-    for (int k = 0; k < WAYS; ++k, places >>= 16U) {
-        c->distance[3 + k] = (uint16_t)(at - places);
+    for (int k = 2; k < 2 + WAYS && k < many; ++k, places >>= 16U) {
+        c->distance[k] = (uint16_t)(at - places);
     }
-    *one = (uint16_t)at;
     *two = *two << 16U | (uint16_t)at;
+    if (many == CANDIDATES) {
+        uint16_t *one = &s->one[key_of_one(s, v, step)];
+        c->distance[CANDIDATES - 1] = (uint16_t)(at - *one);
+        *one = (uint16_t)at;
+    }
+}
+
+/*
+ * Compares the first bytes with those of all candidates. Gives the length of the longest copy, up to AT_ONCE, or 0 when
+ * none can pay: they need three bytes from the neighbours, whose distances are cheap, and s->least from further away.
+ */
+static inline __attribute__((always_inline)) uint32_t compare(const pag_steps *s, const uint8_t *p, uint32_t most,
+                                                              candidates *c, int many) {
     uint32_t longest = 0;
-    for (int k = 0; k < CANDIDATES; ++k) {
-        const uint32_t n = short_length(p, c->distance[k], most);
+    uint32_t may_pay = 0;
+    for (int k = 0; k < many; ++k) {
+        uint32_t n = same_bytes(p, p - c->distance[k]);
+        n = (n < most) ? n : most;
+        c->length[k] = n;
+        longest = (n > longest) ? n : longest;
+        may_pay |= (uint32_t)(n >= ((k < 2) ? 3U : s->least));
+    }
+    return (may_pay != 0U) ? longest : 0U;
+}
+
+/* Weighs all copies that begin here. way is that of the first byte; base is its price and where it stands. */
+static inline __attribute__((always_inline)) void weigh(const pag_steps *s, const neighbours *near, uint64_t *way,
+                                                        uint64_t base, const candidates *c, int many) {
+    for (int k = 0; k < many; ++k) {
+        const uint32_t n = c->length[k];
         const uint64_t bits = (k == 0) ? near->left_price : (k == 1) ? near->above_price : far_price(s, c->distance[k]);
         const uint64_t new = base + s->length_price[n] + bits;
         way[n] = (new < way[n]) ? new : way[n];
-        c->length[k] = n;
-        longest = (n > longest) ? n : longest;
     }
-    return longest;
 }
 
 /* Where the search stands: the next pixel begins at next, and the row ends at row_end. */
@@ -498,36 +538,62 @@ static inline __attribute__((always_inline)) void move_to(cursor *c, size_t at, 
 }
 
 /* Remembers the pixels in a copy, from the first one on that begins in it. */
-static inline __attribute__((always_inline)) void keep_places(pag_steps *s, size_t at, size_t end, size_t step) {
+static inline __attribute__((always_inline)) void keep_places(pag_steps *s, size_t at, size_t end, size_t step,
+                                                              int many) {
     for (; at < end; at += step) {
         const uint64_t v = load_within(&s->lines, at);
-        s->one[key_of_one(s, v, step)] = (uint16_t)at;
+        if (many == CANDIDATES) {
+            s->one[key_of_one(s, v, step)] = (uint16_t)at;
+        }
         uint32_t *two = &s->two[key_of_two(s, v, step)];
         *two = *two << 16U | (uint16_t)at;
     }
 }
 
-/* Goes on by a pixel, with literals that take the place of what is more expensive. Gives the best way there. */
-static inline __attribute__((always_inline)) uint64_t pass_pixel(const pag_steps *s, cursor *c, size_t limit,
-                                                                 uint64_t *way, uint64_t now, uint64_t *plain) {
-    const uint8_t *p = s->lines.bytes;
-    const size_t stop = (c->next < limit) ? c->next : limit;
-    for (; c->at < stop; ++c->at, ++way) {
-        const uint64_t literal = s->literal_price[p[c->at]];
-        way[0] = now;
-        way[2 * AT_ONCE] = NOWHERE;
-        *plain += literal;
+/*
+ * Goes on by some bytes, with literals that take the place of what is more expensive. Gives the best way there. Where
+ * no copy ends, what stands in the ways means nothing.
+ */
+static inline __attribute__((always_inline)) uint64_t pass_bytes(const pag_steps *s, const uint8_t *p, size_t count,
+                                                                 uint64_t *way, uint64_t now, uint64_t *plain,
+                                                                 bool is_reached) {
+    uint64_t literals = 0;
+    for (size_t k = 0; k < count; ++k) {
+        const uint64_t literal = s->literal_price[p[k]];
+        way[k] = now;
+        literals += literal;
         now += literal;
-        now = (now < way[1]) ? now : way[1];
+        now = (is_reached && way[k + 1U] < now) ? way[k + 1U] : now;
     }
+    *plain += literals;
     return now;
 }
 
+static inline __attribute__((always_inline)) uint64_t pass_pixel(const pag_steps *s, cursor *c, size_t limit,
+                                                                 uint64_t *way, uint64_t now, uint64_t *plain,
+                                                                 bool is_reached, size_t step) {
+    const uint8_t *p = s->lines.bytes + c->at;
+    const size_t stop = (c->next < limit) ? c->next : limit;
+    const size_t count = stop - c->at;
+    c->at = stop;
+    return pass_bytes(s, p, (count == step) ? step : count, way, now, plain, is_reached);
+}
+
+/* Makes ways from here on that lead nowhere. */
+static inline __attribute__((always_inline)) size_t clean_ways(uint64_t *way, size_t from, size_t end) {
+    for (; from <= end; from += 8U) {
+        for (int k = 0; k < 8; ++k) {
+            way[from + (size_t)k] = NOWHERE;
+        }
+    }
+    return from;
+}
+
 /*
- * Finds the cheapest way from here through up to STRETCH bytes, or to a long copy, which is taken. Every byte is reached
- * by a literal, and by the copies that end before it.
+ * Finds the cheapest way from here through up to STRETCH bytes, or to a long copy, which is taken. Every byte is
+ * reached by a literal, and by the copies that end before it.
  */
-static inline __attribute__((always_inline)) void pass_stretch(pag_steps *s, cursor *c, size_t step) {
+static inline __attribute__((always_inline)) void pass_stretch(pag_steps *s, cursor *c, size_t step, int many) {
     const pag_lines *l = &s->lines;
     const uint8_t *p = l->bytes;
     const size_t from = c->at;
@@ -537,22 +603,33 @@ static inline __attribute__((always_inline)) void pass_stretch(pag_steps *s, cur
     const size_t limit = (l->size - from < most) ? l->size : from + most;
     const neighbours near = neighbours_of(s, from);
     uint64_t *way = s->way;
-    for (size_t i = 1; i < 2U * AT_ONCE; ++i) {
-        way[i] = NOWHERE;
-    }
+    size_t clean = 1; /* up to here, ways are those of copies or lead nowhere */
+    size_t reach = 0; /* where the copy ends that goes furthest */
     uint64_t now = 0;
     uint64_t plain = 0; /* the price of literals alone */
     copy taken = {0};
     while (c->at < limit) {
         const size_t i = c->at - from;
         candidates found;
-        const uint64_t base = (now & PRICE_ONLY) | (uint64_t)i << END_AT;
-        if (weigh(s, &near, p + c->at, c->at, way + i, base, &found, step) >= TAKEN) {
-            const size_t left = l->size - c->at;
-            taken = longest_of(&found, p + c->at, (left < MOST_COPY) ? left : MOST_COPY);
-            break;
+        look_up(s, &near, load_within(l, c->at), c->at, &found, step, many);
+        const size_t left = l->size - c->at;
+        const uint8_t *here = p + c->at;
+        const uint32_t longest = (from == 0U)       ? 0U
+                                 : (left < AT_ONCE) ? compare(s, here, (uint32_t)left, &found, many)
+                                                    : compare(s, here, AT_ONCE, &found, many);
+        if (longest >= TAKEN) {
+            taken = longest_of(&found, many, here, (left < MOST_COPY) ? left : MOST_COPY);
+            if (taken.length >= TAKEN) {
+                break;
+            }
+            taken = (copy){0};
         }
-        now = pass_pixel(s, c, limit, way + i, now, &plain);
+        if (longest != 0U) {
+            clean = clean_ways(way, (clean > i) ? clean : i + 1U, i + AT_ONCE + MOST_STEP);
+            weigh(s, &near, way + i, (now & PRICE_ONLY) | (uint64_t)i << END_AT, &found, many);
+            reach = (i + longest > reach) ? i + longest : reach;
+        }
+        now = pass_pixel(s, c, limit, way + i, now, &plain, i < reach, step);
         if (c->at == c->row_end) {
             c->row_end += l->line;
             c->next += 1U;
@@ -578,7 +655,7 @@ static inline __attribute__((always_inline)) void pass_stretch(pag_steps *s, cur
         c->next += ((end - c->next) / step - 3U) * step;
     }
     if (taken.distance == step || taken.length < REMEMBERED) {
-        keep_places(s, c->next, end, step);
+        keep_places(s, c->next, end, step, many);
     }
     taken.length = end - at;
     add_copy(s, at, taken);
@@ -605,7 +682,7 @@ static inline __attribute__((always_inline)) void pass_plainly(pag_steps *s, cur
     move_to(c, at, l->line, step);
 }
 
-static inline __attribute__((always_inline)) size_t find(pag_steps *s, size_t start, size_t step) {
+static inline __attribute__((always_inline)) size_t find(pag_steps *s, size_t start, size_t step, int many) {
     const size_t end = s->lines.size;
     cursor c = {.row_end = s->lines.line};
     move_to(&c, start, s->lines.line, step);
@@ -617,7 +694,7 @@ static inline __attribute__((always_inline)) size_t find(pag_steps *s, size_t st
             priced = c.at;
         }
         const uint32_t vain = s->vain;
-        pass_stretch(s, &c, step);
+        pass_stretch(s, &c, step, many);
         if (vain != 0U && s->vain != 0U && c.at < end) {
             pass_plainly(s, &c, (size_t)vain * STRETCH, step);
         }
@@ -626,22 +703,32 @@ static inline __attribute__((always_inline)) size_t find(pag_steps *s, size_t st
 }
 
 /* Has code of its own for the most frequent pixels. */
-static inline __attribute__((always_inline)) size_t find_any(pag_steps *s, size_t start) {
+static inline __attribute__((always_inline)) size_t find_so_many(pag_steps *s, size_t start, int many) {
     switch (s->lines.step) {
     case 1:
-        return find(s, start, 1);
+        return find(s, start, 1, many);
     case 3:
-        return find(s, start, 3);
+        return find(s, start, 3, many);
     case 4:
-        return find(s, start, 4);
+        return find(s, start, 4, many);
     default:
-        return find(s, start, s->lines.step);
+        return find(s, start, s->lines.step, many);
     }
 }
 
+static inline __attribute__((always_inline)) size_t find_any(pag_steps *s, size_t start) {
+    return s->is_filtered ? find_so_many(s, start, FEW_CANDIDATES) : find_so_many(s, start, CANDIDATES);
+}
+
 #if PAG_X86
-static PAG_AVX2 size_t find_avx2(pag_steps *s, size_t at) {
-    return find_any(s, at);
+static PAG_AVX2 size_t find_avx2(pag_steps *s, size_t start) {
+    return find_any(s, start);
+}
+
+/* Processors without AVX2 are rare by now, so this one is small rather than fast. */
+static size_t find_on_x86(pag_steps *s, size_t start) {
+    return pag_cpu_has_avx2() ? find_avx2(s, start)
+                              : find(s, start, s->lines.step, s->is_filtered ? FEW_CANDIDATES : CANDIDATES);
 }
 #endif
 
@@ -652,15 +739,10 @@ size_t pag_steps_find(pag_steps *s, size_t start) {
     }
     clear_block(s);
     make_prices(s);
-    size_t at = start;
 #if PAG_X86
-    if (pag_cpu_has_avx2()) {
-        at = find_avx2(s, start);
-    } else {
-        at = find_any(s, start);
-    }
+    const size_t at = find_on_x86(s, start);
 #else
-    at = find_any(s, start);
+    const size_t at = find_any(s, start);
 #endif
     s->list[s->block.count++] = (pag_step){.literals = (uint32_t)s->literals};
     for (uint32_t i = 0; i < 256U; ++i) {
