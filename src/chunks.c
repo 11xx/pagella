@@ -106,13 +106,16 @@ static bool read_colours(const uint8_t *p, uint32_t length, pag_head *h) {
     return h->colour_count <= 1U << h->bits;
 }
 
-/* What does not fit the picture is left out, as other readers do. */
+/* What does not fit the picture is left out, and so is a second one, as other readers do. */
 static void read_transparency(const uint8_t *p, uint32_t length, pag_head *h) {
+    if (h->has_key || length == 0U) {
+        return;
+    }
     if (h->kind == PAG_INDEXED) {
-        for (uint32_t i = 0; i < length && i < h->colour_count; ++i) {
+        h->has_key = length <= h->colour_count;
+        for (uint32_t i = 0; h->has_key && i < length; ++i) {
             h->colours[i][3] = p[i];
         }
-        h->has_key = h->colour_count != 0U && length <= h->colour_count;
     } else if ((h->kind == PAG_GREY && length == 2U) || (h->kind == PAG_RGB && length == 6U)) {
         for (uint32_t i = 0; i < length / 2U; ++i) {
             h->key[i] = (uint16_t)(pag_pair(p + (size_t)i * 2U) & ((1U << h->bits) - 1U));

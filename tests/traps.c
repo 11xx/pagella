@@ -97,9 +97,64 @@ static void play_wide(void) {
     free(f.at);
 }
 
+/* A stream of one stored block, behind some bytes. */
+static void add_stored(file *f, const char *name, const void *front, size_t front_size, const uint8_t *raw,
+                       size_t size) {
+    odd o = {0};
+    for (size_t i = 0; i < front_size; ++i) {
+        put_bits(&o, ((const uint8_t *)front)[i], 8);
+    }
+    put_bits(&o, 0x0178, 16);
+    put_bits(&o, 1, 8);
+    put_bits(&o, (uint32_t)size, 16);
+    put_bits(&o, ~(uint32_t)size, 16);
+    for (size_t i = 0; i < size; ++i) {
+        put_bits(&o, raw[i], 8);
+    }
+    const uint32_t adler = pag_adler(1, raw, size);
+    for (uint32_t i = 4; i > 0U; --i) {
+        put_bits(&o, adler >> (8U * (i - 1U)), 8);
+    }
+    add(f, name, o.out, o.out_size);
+    free(o.out);
+}
+
+typedef struct chunk {
+    const char *name, *data;
+    size_t size;
+} chunk;
+
+/* Two pixels by index, behind a table of two colours and up to two chunks that say which of them are clear. */
+static void see_through(chunk first, chunk second, uint8_t alpha, uint8_t next_alpha) {
+    file f = begin(2, 1, 8, PAG_INDEXED);
+    add(&f, "PLTE", "abcdef", 6);
+    add(&f, first.name, first.data, first.size);
+    if (second.name != NULL) {
+        add(&f, second.name, second.data, second.size);
+    }
+    add_stored(&f, "IDAT", NULL, 0, (const uint8_t[3]){0, 0, 1}, 3);
+    add(&f, "IEND", NULL, 0);
+    uint8_t pixels[8];
+    pagella_info info;
+    CHECK(pagella_read_info(f.at, f.size, &info) == PAGELLA_OK);
+    CHECK(info.has_alpha == ((alpha & next_alpha) != 255U));
+    CHECK(pagella_read(f.at, f.size, NULL, PAGELLA_RGBA, pixels, 8) == PAGELLA_OK);
+    CHECK(pixels[3] == alpha && pixels[7] == next_alpha);
+    free(f.at);
+}
+
+static void see_through_colours(void) {
+    see_through((chunk){"tRNS", "\7\1", 2}, (chunk){0}, 7, 1);
+    see_through((chunk){"tRNS", "\7", 1}, (chunk){0}, 7, 255);
+    see_through((chunk){"tRNS", "\7\7\7", 3}, (chunk){0}, 255, 255);
+    see_through((chunk){"tRNS", "", 0}, (chunk){0}, 255, 255);
+    see_through((chunk){"tRNS", "\7", 1}, (chunk){"tRNS", "\1\1", 2}, 7, 255);
+}
+
 int main(void) {
     go_on_behind_the_rows();
     play_wide();
+    see_through_colours();
     printf("files made by hand: all as they should be\n");
     return 0;
 }
