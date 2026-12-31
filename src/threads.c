@@ -20,11 +20,12 @@ static uint32_t count_cores(void) {
 }
 
 uint32_t pag_threads_for(uint64_t bytes, uint32_t asked, uint32_t count) {
-    const uint32_t cores = count_cores();
-    const uint32_t usual = (cores >= 2U * USUAL_THREADS) ? USUAL_THREADS : (cores + 1U) / 2U;
-    uint64_t threads = (asked != 0U) ? asked : usual;
     const uint64_t worth = bytes / THREAD_BYTES + 1U;
-    threads = (threads < worth) ? threads : worth;
-    threads = (threads < count) ? threads : count;
-    return (threads < PAG_MOST_THREADS) ? (uint32_t)threads : PAG_MOST_THREADS;
+    uint64_t threads = (worth < count) ? worth : count;
+    threads = (threads < PAG_MOST_THREADS) ? threads : PAG_MOST_THREADS;
+    if (threads > 1U && asked == 0U) { /* only now, since the system reads a file to find out */
+        const uint32_t cores = count_cores();
+        asked = (cores >= 2U * USUAL_THREADS) ? USUAL_THREADS : (cores + 1U) / 2U;
+    }
+    return (asked == 0U || threads < asked) ? (uint32_t)threads : asked;
 }
