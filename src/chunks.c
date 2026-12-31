@@ -161,6 +161,11 @@ static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head
     return PAGELLA_OK;
 }
 
+static bool is_bands(const uint8_t *chunk, uint32_t length) {
+    return pag_is_named(chunk, PAG_BANDS_NAME) && length >= 4U && length % 12U == 4U &&
+           pag_number(chunk + PAG_CHUNK_HEAD) == length / 12U && pag_is_sound(chunk, length);
+}
+
 pagella_status pag_read_head(const uint8_t *file, size_t size, pag_head *head) {
     static const uint8_t signature[PAG_SIGNATURE] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     enum { SIZE_CHUNK = PAG_CHUNK_HEAD + 13 + PAG_CHUNK_END };
@@ -197,6 +202,7 @@ pagella_status pag_read_head(const uint8_t *file, size_t size, pag_head *head) {
         if (status != PAGELLA_OK) {
             return status;
         }
+        head->bands = is_bands(chunk, length) ? at : head->bands;
         at += (size_t)whole;
     }
 }

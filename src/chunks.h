@@ -39,6 +39,11 @@ typedef enum pag_rank {
     PAG_RANK_ICC,
     PAG_RANK_CICP,
 } pag_rank;
+/*
+ * A chunk of Apple's writer says the like: how many bands of rows there are, and for each one its first row, its rows,
+ * and how far behind the start of this chunk its first chunk of pixels begins, all as numbers of 32 bits.
+ */
+#define PAG_BANDS_NAME "iDOT"
 
 /* What stands before the pixels. */
 typedef struct pag_head {
@@ -53,7 +58,8 @@ typedef struct pag_head {
     bool has_key; /* one colour is transparent */
     uint16_t key[3];
     uint32_t frames, loops; /* of an animation, or 0 frames */
-    uint32_t piece_rows; /* 0 without the chunk above */
+    uint32_t piece_rows; /* 0 without the first of the chunks above */
+    size_t bands; /* where the second one begins, and 0 without it */
     size_t pixels; /* where the first chunk with pixels begins */
 } pag_head;
 

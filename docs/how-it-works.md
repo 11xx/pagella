@@ -31,15 +31,30 @@ It stands before the pixels and holds one number of 32 bits, the most significan
 - the filter of a piece's first row is 0 or 1, which do not look at the row above;
 - one more `IDAT` chunk with the four bytes of the stream's checksum comes last.
 
+A chunk `piEC` with more or fewer than four bytes is ignored, so that it can hold more one day.
+
 The name says that the chunk is private, that readers may skip it, and that programs which change the pixels have to drop it. The reader takes nothing for granted: if a file breaks one of the promises, it is read in order, like any other.
 
 ## Reading
 
-- Literals are looked up with 11 bits, which give up to three of them at once. Copies move 32 bytes at a time. (`inflate.c`)
-- Most filters need the pixel to the left, so a row cannot be split up. Four rows are restored at once instead, each two pixels behind the one above, and by then what it needs from there is finished. (`unfilter.c`)
-- Pixels go straight from that into the caller's layout. All other steps stay within the cache of a processor core.
-- Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
+- The chunks of pixels go through a buffer of 64 KiB, and their checksums are found on the way. (`feed.c`)
+- Literals are looked up with 9 to 12 bits, which give up to three of them at once. Small files take small tables, and the last bits are added where they join many literals. The next lookup begins before more bits are fetched, since it needs none of them. (`inflate.c`)
+- Copies move 32 bytes at a time. Near ones are a pattern that is laid out once and then written again and again. (`copy_back.h`)
+- Most filters need the pixel to the left, so a row cannot be split up. Four rows are restored at once instead, each two pixels behind the one above, and by then what it needs from there is finished. Rows whose filter needs only one neighbour go by themselves. (`unfilter.c`)
+- Pixels go straight from that into the caller's layout, also from grey. Indices of 1, 2 and 4 bits are looked up 16 at a time. All other steps stay within the cache of a processor core. (`unfilter.c`, `rows_in.c`)
 - Checksums use the carry-less multiplication of the processor. They are always checked.
+- Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
+
+### Several threads
+
+Stretches of rows that can be read by themselves are shared out: the pieces of own files, and the bands of Apple's, whose screenshots say in a chunk `iDOT` where each band of rows begins. Its numbers have 32 bits each: how many bands there are, and for each one its first row, how many rows it has, and how far behind the start of `iDOT` its first `IDAT` begins. A band has any number of `IDAT` chunks. The reader
+
+- finds the beginnings by going through all `IDAT` chunks, and takes an offset only if one begins there;
+- wants the rows to follow each other and to fill the picture;
+- reads each stretch without anything before it, so that a copy from there is an error, and wants its first filter to be 0 or 1;
+- wants each one to end with a byte, with its last row, and with its last chunk.
+
+If anything is wrong, the file is read in order, and that decides. For a sink, bands are read in order as well, since one of them may be half of the picture. (`read.c`)
 
 ## Colours and notes
 

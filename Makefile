@@ -54,6 +54,10 @@ $(OUT)/tests/no_memory: tests/no_memory.c $(LIBRARY) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(FLAGS) $< $(LIBRARY) -o $@ -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -lm
 
+$(OUT)/tests/pieces: tests/pieces.c $(LIBRARY) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) $< $(LIBRARY) -o $@ -Wl,--wrap=pthread_create -lpng -lz -lm
+
 try: $(OUT)/tests/try $(OUT)/tests/time_read
 
 # RUNNER starts programs for another processor, such as qemu-aarch64 for CC=aarch64-linux-gnu-gcc.
@@ -68,9 +72,9 @@ DEEP_COUNT ?= 1000
 ROWS_COUNT ?= 60
 MOVING_COUNT ?= 300
 LEFTOVERS_COUNT ?= 600
-# The linker of macOS cannot put itself between a program and malloc.
+# The linker of macOS cannot put itself between a program and malloc, or what starts threads.
 TESTS = kinds random damage calls extras deep rows moving leftovers \
-    $(if $(filter Darwin,$(shell uname)),,no_memory)
+    $(if $(filter Darwin,$(shell uname)),,no_memory pieces)
 test: $(TESTS:%=$(OUT)/%.txt)
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)

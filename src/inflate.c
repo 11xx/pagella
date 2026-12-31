@@ -27,9 +27,7 @@ enum {
     END_SYMBOL = 256,
     SMALL_INPUT = 2048, /* bytes, for which the smallest table does */
     LARGE_INPUT = 8192, /* for which a table may grow */
-#ifndef JOINED_SHARE
-    JOINED_SHARE = 2,
-#endif
+    JOINED_SHARE = 2, /* a power of two: an eighth of the entries have to be joined by the last bit */
 };
 
 static const uint16_t length_base[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
@@ -236,7 +234,7 @@ static bool use_codes(pag_inflate *z, const uint8_t *lengths, uint32_t literals,
     if (lengths[END_SYMBOL] == 0U || !list_codes(&c, lengths, literals, false)) {
         return false;
     }
-    z->root = literal_root(&c, (size_t)(z->in.end - z->in.next));
+    z->root = literal_root(&c, (size_t)(z->in.end - z->in.next) + (z->feed != NULL ? pag_feed_left(z->feed) : 0U));
     return build(z->literals, &c, LITERALS_AND_LENGTHS, z->root, PAG_LITERAL_ENTRIES) &&
            list_codes(&c, lengths + literals, distances, true) &&
            build(z->distances, &c, DISTANCES, PAG_DISTANCE_BITS, PAG_DISTANCE_ENTRIES);
@@ -319,6 +317,17 @@ static bool begin_block(pag_inflate *z) {
     return is_fine && !pag_in_is_over(&z->in);
 }
 
+static bool has_more(const pag_inflate *z) {
+    return z->feed != NULL && !z->feed->is_over;
+}
+
+/* Afterwards there is enough input for the codes of a block and for turns of read_quickly, or all that is left. */
+static void look_ahead(pag_inflate *z) {
+    if (z->in.end - z->in.next < PAG_FEED_LEAST && has_more(z)) {
+        pag_feed_fill(z->feed, &z->in);
+    }
+}
+
 static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     pag_in *in = &z->in;
     size_t pos = *at;
@@ -335,7 +344,10 @@ static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) 
         const size_t there = (size_t)(in->end - in->next);
         size_t count = (z->stored < limit - pos) ? z->stored : limit - pos;
         if (there < count) {
-            return false;
+            if (!has_more(z)) {
+                return false;
+            }
+            count = there;
         }
         memcpy(out + pos, in->next, count);
         in->next += count;
@@ -508,7 +520,7 @@ static bool read_coded(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     {
         is_fine = read_quickly(z, out, at, limit, pag_copy_back_plain);
     }
-    return is_fine && (z->block != PAG_CODED || read_carefully(z, out, at, limit));
+    return is_fine && (z->block != PAG_CODED || has_more(z) || read_carefully(z, out, at, limit));
 }
 
 static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
@@ -527,6 +539,7 @@ static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
 
 bool pag_inflate_until(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     while (z->block != PAG_ENDED && *at < limit) {
+        look_ahead(z);
         if (!go_on(z, out, at, limit)) {
             return false;
         }
@@ -537,6 +550,7 @@ bool pag_inflate_until(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
 bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at) {
     size_t end = at;
     while (z->block != PAG_ENDED) {
+        look_ahead(z);
         const pag_in *in = &z->in;
         if (z->block == PAG_NO_BLOCK && !z->is_last && in->next == in->end && in->count == in->behind) {
             return true;
@@ -548,7 +562,16 @@ bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at) {
     return true;
 }
 
+bool pag_inflate_head(pag_inflate *z) {
+    look_ahead(z);
+    const uint32_t method = pag_in_take(&z->in, 8);
+    const uint32_t flags = pag_in_take(&z->in, 8);
+    return (method & 15U) == 8U && method >> 4U <= 7U && (flags & 0x20U) == 0U && (method << 8U | flags) % 31U == 0U &&
+           !pag_in_is_over(&z->in);
+}
+
 bool pag_inflate_trailer(pag_inflate *z, uint32_t *value) {
+    look_ahead(z);
     pag_in *in = &z->in;
     pag_in_drop(in, in->count & 7U);
     *value = 0;

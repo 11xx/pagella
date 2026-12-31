@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "bits_in.h"
+#include "feed.h"
 
 enum {
     PAG_MOST_LENGTH = 258,
@@ -25,9 +26,13 @@ typedef enum pag_block {
     PAG_ENDED, /* the last block is over */
 } pag_block;
 
-/* A raw deflate stream as it is read. It begins with in set and everything else zero. */
+/*
+ * A raw deflate stream as it is read. It begins with everything zero but feed, or in if that has the whole stream. The
+ * tables need no beginning.
+ */
 typedef struct pag_inflate {
     pag_in in;
+    pag_feed *feed; /* where more input comes from, or null */
     pag_block block;
     bool is_last;
     bool is_fixed; /* the tables are those of the format's own codes */
@@ -49,6 +54,9 @@ bool pag_inflate_until(pag_inflate *z, uint8_t *out, size_t *at, size_t limit);
  * is given of it when that is the end of a block. False when there is anything else.
  */
 bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at);
+
+/* The two bytes before a stream that say what it is. False when it is none. */
+bool pag_inflate_head(pag_inflate *z);
 
 /* The four bytes behind a stream that has ended. False when they are not there. */
 bool pag_inflate_trailer(pag_inflate *z, uint32_t *value);
