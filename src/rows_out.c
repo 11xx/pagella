@@ -429,7 +429,7 @@ is_deep_soft(const uint8_t *restrict row, const uint8_t *restrict above, size_t 
         changed += differs;
         small += differs & (v - left + SMALL_DEEP_STEP <= 2U * SMALL_DEEP_STEP);
     }
-    return small * 2U > changed && small * 64U > size;
+    return small * 2U > changed && small * 8U > size; /* a quarter of all, since screens repeat most of theirs */
 }
 
 /* The filter that leaves the smallest numbers in a part of the row. Of two bytes the upper one tells more. */
