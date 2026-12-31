@@ -66,7 +66,7 @@ static bytes write_theirs(uint32_t w, uint32_t h) {
     png_infop info = png_create_info_struct(png);
     CHECK(png != NULL && info != NULL);
     if (setjmp(png_jmpbuf(png)) != 0) {
-        CHECK(!"libpng writes");
+        CHECK(false && "libpng writes");
     }
     png_set_write_fn(png, &b, add_bytes, flush_nothing);
     png_set_compression_level(png, (int)any(10));
@@ -159,7 +159,7 @@ static uint8_t *read_theirs(bytes *b, uint32_t w, uint32_t h, int is_wide) {
     png_infop info = png_create_info_struct(png);
     CHECK(png != NULL && info != NULL);
     if (setjmp(png_jmpbuf(png)) != 0) {
-        CHECK(!"libpng reads");
+        CHECK(false && "libpng reads");
     }
     png_set_read_fn(png, b, give_bytes);
     png_read_info(png, info);
