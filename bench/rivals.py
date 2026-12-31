@@ -11,7 +11,7 @@ import pathlib, struct, subprocess, sys, tempfile, time
 from PIL import Image
 from pictures import RESULTS
 
-ROUNDS = "5"
+ROUNDS = "3"
 
 
 def oxipng(path, like):
