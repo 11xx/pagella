@@ -1,60 +1,50 @@
 # pagella
 
-Saves and opens PNG files several times faster than libpng, and makes them a little smaller.
+A PNG library that saves and opens pictures faster than libpng, even on one thread.
 
-| 25 screens, documents, maps and photos | Size | Save | Open |
-|---|---:|---:|---:|
-| pagella, 8 threads | 420 kB | 4.4 ms | 2.2 ms |
-| pagella, 1 thread | 420 kB | 10.3 ms | 6.2 ms |
-| image-png (Rust) | 454 kB | 24.3 ms | 7.9 ms |
-| libpng with zlib-ng | 452 kB | 53.2 ms | 8.4 ms |
-| libpng with zlib | 458 kB | 111.6 ms | 22.5 ms |
-| fpnge | 638 kB | 2.4 ms | 8.6 ms |
+pagella saves long pages in strips, several at a time. It puts a note in the file saying how many rows there are in a strip, so it can open them in parallel too. Other programs skip the note and read a normal `.png` file.
 
-These are averages, each call in a new process. libpng and image-png run at their usual level, fpnge at level 4. fpnge saves faster than the others, but its files are half as large again.
+## Speed and size
 
-You get a normal `.png` file that every program can open. On photos it is as small as libpng's, on desktops and maps about 5% larger.
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/speed-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/speed-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.svg">
+  <img src="docs/images/speed-light.svg" width="840" alt="Average PNG size and time to save and open. pagella makes the smallest files at 387 kB and takes 5.6 ms on eight threads or 13.7 ms on one. The fastest setting of image-png takes 9.4 ms for 915 kB. libpng at level 6 takes 138 ms for 458 kB.">
+</picture></p>
+
+On eight threads, pagella was the quickest to save a picture and open it again, and made the smallest files. Only fpnge saved faster, in 2.5 ms instead of 3.8, but its files took another 8.8 ms to open with libspng.
+
+On one thread, fpnge and the fastest setting of image-png beat pagella's time. Their files came to 638 and 915 kB against pagella's 387 kB.
+
+These are geometric means over 25 screens, documents, maps, diagrams and photographs, each saved and opened in a fresh process. Compared with libpng at level 6, pagella's files were 4% larger for the map, 2% for the desktop and 1% for the photos. On 52 pictures from the web they were 20% smaller.
 
 ## Files from other programs
 
-PNG files from anywhere open faster too. On one thread, libpng's own files take about four times as long with libpng and zlib as with this library.
+You don't have to save your pictures again to open them faster. We took 27 files made by libpng and opened them on one thread. pagella used about seven processor cycles per pixel, zune-png and Wuffs about 14, and libpng with zlib about 50.
 
-Files that it wrote itself open on several threads. They are cut into pieces that can be read on their own, and a small extra chunk says so. Other programs skip that chunk.
+## Long pages
+
+You can start saving a page while the rows are still coming in. A page a hundred screens tall needs only a few megabytes per thread. When you open it, you can take a few rows at a time too. Only interlaced pictures need room for all the pixels at once.
 
 ## Install
 
 ```sh
 make && make install
+make tool && make install-tool
 ```
 
-Everything goes into `~/.local`. Set `PREFIX` to install somewhere else.
+You need a C11 compiler and GNU Make. Everything goes into `~/.local`. Set `PREFIX` to install somewhere else. On Linux, `make install-shared` adds the shared library.
 
-You need a C11 compiler and GNU Make, but neither libpng nor zlib. [The header](include/pagella.h) explains the library, and `pkg-config --static --cflags --libs pagella` says how to link it:
+Run `pagella logo.png` and you get `logo-smaller.png` beside it if the picture shrinks. For a logo you save once and serve on every page, try `pagella -r logo.png`. On the 25 pictures above, that setting saved another 5% but took about 45 times as long to write on one thread.
 
-```c
-pagella_picture picture = {pixels, stride, width, height, PAGELLA_BGRX};
-uint8_t *file;
-size_t size;
-pagella_write(&picture, NULL, &file, &size);
-```
+In [the library](include/pagella.h), it's called `is_read_often`. [How it works](docs/how-it-works.md).
 
 ## Before you rely on it
 
-This is a research preview.
+This is a research preview. pagella reads and writes colour and grey pictures with up to 16 bits a channel, and saves animations (APNG) with 8. It can keep colour profiles, Exif and XMP.
 
-- It reads every kind of still PNG, but writes only 8 bits a channel.
-- It doesn't write colour profiles yet. When it opens a file, it says whether there is one.
-- The whole picture has to be in memory. It can't save a page while that is still coming in.
-- Its files are checked pixel by pixel with libpng. The reader has been given broken files and fuzzed, but nobody else has reviewed it.
-- It is fastest on x86 processors with AVX2. Elsewhere it is plain C, which writes the same files but has only been tested on x86.
-
-If the programs you use can open JPEG XL, use [titellus](https://github.com/11xx/titellus) instead. Its files are a third of the size. For WebP there is [tabella](https://github.com/11xx/tabella).
-
-[How it works](docs/how-it-works.md).
-
-## The name
-
-Pagella is Latin for a little page.
+The tests compare pixels with libpng. They run on x86-64, 32-bit x86, 64-bit ARM and macOS.
 
 ## Licence
 
