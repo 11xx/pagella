@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "chunks.h"
 #include "copy_back.h"
 #include "cpu.h"
 #include "little.h"
@@ -300,10 +301,19 @@ static bool begin_stored(pag_inflate *z) {
     return (length ^ check) == 0xFFFFU && !pag_in_is_over(in);
 }
 
+/* The place of the next bit. */
+static uint64_t bit_of(const pag_inflate *z) {
+    return (uint64_t)(z->in.next - z->data) * 8U - z->in.count + z->in.behind;
+}
+
 static bool begin_block(pag_inflate *z) {
     if (z->is_last) {
         z->block = PAG_ENDED;
-        return true;
+        return z->stop == 0U;
+    }
+    if (z->stop != 0U && bit_of(z) >= z->stop) {
+        z->block = PAG_ENDED;
+        return bit_of(z) == z->stop;
     }
     z->is_last = pag_in_take(&z->in, 1) != 0U;
     const uint32_t kind = pag_in_take(&z->in, 2);
@@ -328,11 +338,20 @@ static void look_ahead(pag_inflate *z) {
     }
 }
 
-static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+static void put_byte(uint8_t *out, size_t i, uint8_t byte, size_t size) {
+    const uint16_t wide = byte;
+    if (size == 1U) {
+        out[i] = byte;
+    } else {
+        memcpy(out + i * 2U, &wide, 2);
+    }
+}
+
+static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit, size_t size) {
     pag_in *in = &z->in;
     size_t pos = *at;
     for (; z->stored > 0U && in->count >= 8U && pos < limit; --z->stored) { /* what was taken in advance */
-        out[pos++] = (uint8_t)in->held;
+        put_byte(out, pos++, (uint8_t)in->held, size);
         pag_in_drop(in, 8);
     }
     if (pag_in_is_over(in)) {
@@ -349,7 +368,12 @@ static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) 
             }
             count = there;
         }
-        memcpy(out + pos, in->next, count);
+        if (size == 1U) {
+            memcpy(out + pos, in->next, count);
+        }
+        for (size_t i = 0; size != 1U && i < count; ++i) {
+            put_byte(out, pos + i, in->next[i], size);
+        }
         in->next += count;
         pos += count;
         z->stored -= (uint32_t)count;
@@ -357,12 +381,6 @@ static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) 
     *at = pos;
     z->block = (z->stored == 0U) ? PAG_NO_BLOCK : PAG_STORED;
     return true;
-}
-
-/* Writes the literals of an entry, and bytes that do not count, up to four together. */
-static inline __attribute__((always_inline)) void put_literals(uint8_t *to, uint32_t e) {
-    const uint32_t some = pag_little32(e >> 8U);
-    memcpy(to, &some, 4);
 }
 
 /* What a length or a distance adds up to with the bits behind its code. */
@@ -375,8 +393,24 @@ static inline __attribute__((always_inline)) uint32_t deeper_entry(const uint32_
     return table[(e >> 16U) + (uint32_t)(held & ((1U << (e >> CODE_SHIFT & 15U)) - 1U))];
 }
 
+/* Writes the literals of an entry, for each of which size bytes count, and more that do not. */
+static inline __attribute__((always_inline)) void put_literals(uint8_t *to, uint32_t e, size_t size) {
+    if (size == 1U) {
+        const uint32_t some = pag_little32(e >> 8U);
+        memcpy(to, &some, 4);
+    } else { /* at once, since a copy may follow that reads all of them */
+        const uint64_t some = (e >> 8U & 0xFFU) | (e & 0xFF0000U) | (uint64_t)(e >> 24U) << 32U;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        const uint64_t wide = some << 48U | (some & 0xFF0000U) << 16U | (some >> 16U & 0xFF0000U);
+#else
+        const uint64_t wide = some;
+#endif
+        memcpy(to, &wide, 8);
+    }
+}
+
 /* One symbol, or a few literals, at a time. It ends with the block, with the input, or a symbol behind the limit. */
-static bool read_carefully(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+static bool read_carefully(pag_inflate *z, uint8_t *out, size_t *at, size_t limit, size_t size) {
     pag_in *in = &z->in;
     size_t pos = *at;
     while (pos < limit && !pag_in_is_over(in)) {
@@ -389,7 +423,7 @@ static bool read_carefully(pag_inflate *z, uint8_t *out, size_t *at, size_t limi
         const uint64_t held = in->held;
         pag_in_drop(in, e & DROP);
         if ((e & LITERALS) != 0U) {
-            put_literals(out + pos, e);
+            put_literals(out + pos * size, e, size);
             pos += e >> COUNT_SHIFT & 3U;
             continue;
         }
@@ -410,7 +444,7 @@ static bool read_carefully(pag_inflate *z, uint8_t *out, size_t *at, size_t limi
         if ((e & SPECIAL) != 0U || distance > pos) {
             return false;
         }
-        pag_copy_back_plain(out + pos, distance, length);
+        pag_copy_back_plain(out + pos * size, distance * size, length * size);
         pos += length;
     }
     *at = pos;
@@ -425,7 +459,7 @@ enum { TURN = 24 };
  * refill, because the bits that it needs were there already. This way no lookup waits for a refill.
  */
 static inline __attribute__((always_inline)) bool read_quickly(pag_inflate *z, uint8_t *out, size_t *at, size_t limit,
-                                                               void (*copy)(uint8_t *, size_t, size_t)) {
+                                                               size_t size, void (*copy)(uint8_t *, size_t, size_t)) {
     if (z->in.end - z->in.next < TURN) {
         return true;
     }
@@ -439,7 +473,7 @@ static inline __attribute__((always_inline)) bool read_quickly(pag_inflate *z, u
     uint32_t e = literals[in.held & mask];
 #define TAKE_LITERALS()                                                                                                \
     do {                                                                                                               \
-        put_literals(out + pos, e);                                                                                    \
+        put_literals(out + pos * size, e, size);                                                                       \
         pos += e >> COUNT_SHIFT & 3U;                                                                                  \
         pag_in_drop(&in, e & DROP);                                                                                    \
         e = literals[in.held & mask];                                                                                  \
@@ -495,7 +529,7 @@ static inline __attribute__((always_inline)) bool read_quickly(pag_inflate *z, u
         if (distance > pos) {
             return false;
         }
-        copy(out + pos, distance, length);
+        copy(out + pos * size, distance * size, length * size);
         pos += length;
     } while (pos < limit && in.next <= stop);
 #undef TAKE_LITERALS
@@ -506,31 +540,36 @@ static inline __attribute__((always_inline)) bool read_quickly(pag_inflate *z, u
 
 #if PAG_X86
 static PAG_AVX2 bool read_quickly_avx2(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    return read_quickly(z, out, at, limit, pag_copy_back_avx2);
+    return read_quickly(z, out, at, limit, 1, pag_copy_back_avx2);
+}
+
+static PAG_AVX2 bool read_wide_avx2(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+    return read_quickly(z, out, at, limit, 2, pag_copy_back_avx2);
 }
 #endif
 
-static bool read_coded(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+static bool read_coded(pag_inflate *z, uint8_t *out, size_t *at, size_t limit, size_t size) {
     bool is_fine;
 #if PAG_X86
     if (pag_cpu_has_avx2()) {
-        is_fine = read_quickly_avx2(z, out, at, limit);
+        is_fine = (size == 1U) ? read_quickly_avx2(z, out, at, limit) : read_wide_avx2(z, out, at, limit);
     } else
 #endif
     {
-        is_fine = read_quickly(z, out, at, limit, pag_copy_back_plain);
+        is_fine = (size == 1U) ? read_quickly(z, out, at, limit, 1, pag_copy_back_plain)
+                               : read_quickly(z, out, at, limit, 2, pag_copy_back_plain);
     }
-    return is_fine && (z->block != PAG_CODED || has_more(z) || read_carefully(z, out, at, limit));
+    return is_fine && (z->block != PAG_CODED || has_more(z) || read_carefully(z, out, at, limit, size));
 }
 
-static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit, size_t size) {
     switch (z->block) {
     case PAG_NO_BLOCK:
         return begin_block(z);
     case PAG_STORED:
-        return copy_stored(z, out, at, limit);
+        return copy_stored(z, out, at, limit, size);
     case PAG_CODED:
-        return read_coded(z, out, at, limit);
+        return read_coded(z, out, at, limit, size);
     case PAG_ENDED:
         break;
     }
@@ -540,11 +579,86 @@ static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
 bool pag_inflate_until(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     while (z->block != PAG_ENDED && *at < limit) {
         look_ahead(z);
-        if (!go_on(z, out, at, limit)) {
+        if (!go_on(z, out, at, limit, 1)) {
             return false;
         }
     }
     return true;
+}
+
+bool pag_inflate_wide(pag_inflate *z, uint16_t *out, size_t *at, size_t limit) {
+    while (z->block != PAG_ENDED && *at < limit) {
+        if (!go_on(z, (uint8_t *)(void *)out, at, limit, 2)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void pag_inflate_at(pag_inflate *z, const uint8_t *data, size_t size, uint64_t bit) {
+    memset(z, 0, offsetof(pag_inflate, literals));
+    z->data = data;
+    z->in = (pag_in){.next = data + bit / 8U, .end = data + size};
+    (void)pag_in_take(&z->in, (uint32_t)(bit & 7U));
+}
+
+/* What three lengths of a block's first code take of its 128 places. */
+static void fill_space(uint8_t space[512]) {
+    for (uint32_t i = 0; i < 512U; ++i) {
+        const uint32_t sum = (128U >> (i & 7U) & 127U) + (128U >> (i >> 3U & 7U) & 127U) + (128U >> (i >> 6U) & 127U);
+        space[i] = (uint8_t)sum;
+    }
+}
+
+/* Whether these lengths, from bit 17 on, fill the code exactly. */
+static bool is_full_code(const uint8_t space[512], uint64_t word, uint64_t next) {
+    const uint32_t count = (uint32_t)(word >> 13U & 15U) + 4U;
+    uint64_t lengths = (word >> 17U | next << 47U) & ((UINT64_C(1) << (3U * count)) - 1U);
+    uint32_t sum = 0;
+    for (; lengths != 0U; lengths >>= 9U) {
+        sum += space[lengths & 511U];
+    }
+    return sum == 128U;
+}
+
+uint64_t pag_find_block(pag_inflate *z, const uint8_t *data, size_t size, uint64_t from, uint64_t end) {
+    uint8_t space[512];
+    fill_space(space);
+    for (uint64_t at = from; at < end && at / 8U + 24U <= size; at += 48U) {
+        uint64_t w;
+        uint64_t next;
+        memcpy(&w, data + at / 8U, 8);
+        memcpy(&next, data + at / 8U + 8U, 8);
+        w = pag_little64(w);
+        next = pag_little64(next);
+        const uint32_t odd = (uint32_t)(at & 7U);
+        w = (odd != 0U) ? w >> odd | next << (64U - odd) : w;
+        next >>= odd;
+        /* One bit for each place: not the last block, own codes, and not too many symbols of either kind. */
+        uint64_t may = ~w & ~(w >> 1U) & w >> 2U & ~(w >> 4U & w >> 5U & w >> 6U & w >> 7U) &
+                       ~(w >> 9U & w >> 10U & w >> 11U & w >> 12U) & ((UINT64_C(1) << 48U) - 1U);
+        for (; may != 0U; may &= may - 1U) {
+            const uint32_t i = (uint32_t)__builtin_ctzll(may);
+            const uint64_t bit = at + i;
+            uint64_t a;
+            uint64_t b;
+            memcpy(&a, data + bit / 8U, 8);
+            memcpy(&b, data + bit / 8U + 8U, 8);
+            a = pag_little64(a);
+            b = pag_little64(b);
+            const uint32_t skip = (uint32_t)(bit & 7U);
+            a = (skip != 0U) ? a >> skip | b << (64U - skip) : a;
+            b >>= skip;
+            if (!is_full_code(space, a, b)) {
+                continue;
+            }
+            pag_inflate_at(z, data, size, bit);
+            if (begin_block(z)) {
+                return (bit < end) ? bit : end;
+            }
+        }
+    }
+    return end;
 }
 
 bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at) {
@@ -555,7 +669,7 @@ bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at) {
         if (z->block == PAG_NO_BLOCK && !z->is_last && in->next == in->end && in->count == in->behind) {
             return true;
         }
-        if (!go_on(z, out, &end, at + 1U) || end > at) {
+        if (!go_on(z, out, &end, at + 1U, 1) || end > at) {
             return false;
         }
     }
@@ -564,10 +678,8 @@ bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at) {
 
 bool pag_inflate_head(pag_inflate *z) {
     look_ahead(z);
-    const uint32_t method = pag_in_take(&z->in, 8);
-    const uint32_t flags = pag_in_take(&z->in, 8);
-    return (method & 15U) == 8U && method >> 4U <= 7U && (flags & 0x20U) == 0U && (method << 8U | flags) % 31U == 0U &&
-           !pag_in_is_over(&z->in);
+    const uint8_t head[PAG_ZLIB_HEAD] = {(uint8_t)pag_in_take(&z->in, 8), (uint8_t)pag_in_take(&z->in, 8)};
+    return pag_is_zlib_head(head) && !pag_in_is_over(&z->in);
 }
 
 bool pag_inflate_trailer(pag_inflate *z, uint32_t *value) {

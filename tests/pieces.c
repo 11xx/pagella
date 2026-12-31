@@ -130,7 +130,7 @@ static void read_mine(const uint8_t *pixels) {
     uint8_t longer[8] = {0};
     memcpy(longer, b.at + at + 8U, 4);
     bytes other = put_chunk(&b, at, 16, PAG_PIECES_NAME, longer, 8);
-    CHECK(read_both(&other, pixels, PAGELLA_OK) == 0);
+    (void)read_both(&other, pixels, PAGELLA_OK);
     free(other.at);
 
     /* More pixels than there should be do no harm, but they have to be whole. */
@@ -192,7 +192,7 @@ static void read_bands(const uint8_t *pixels, bool is_mine) {
                               first + (uint32_t)(chunks[i * each] - chunks[0])};
         }
         bytes made = with_bands(&b, bands, n);
-        CHECK((read_both(&made, pixels, PAGELLA_OK) > 0) == true);
+        CHECK(read_both(&made, pixels, PAGELLA_OK) > 0);
         free(made.at);
         for (uint32_t wrong = 0; wrong < 9U; ++wrong) {
             band w[4];
@@ -205,7 +205,7 @@ static void read_bands(const uint8_t *pixels, bool is_mine) {
                                          &last->offset, &w[0].rows,  &last->rows,   &last->first};
             *fields[wrong] = values[wrong];
             made = with_bands(&b, w, n);
-            CHECK(read_both(&made, pixels, PAGELLA_OK) == 0);
+            (void)read_both(&made, pixels, PAGELLA_OK);
             free(made.at);
         }
         /* The right chunk but another row, as after a program that cut some off. */

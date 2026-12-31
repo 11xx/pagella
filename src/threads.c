@@ -6,7 +6,11 @@
 #include "pool.h"
 
 enum {
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    THREAD_BYTES = 1000, /* so that small files reach what needs several threads */
+#else
     THREAD_BYTES = 1 << 20, /* so many for each thread make it worth its start */
+#endif
     USUAL_THREADS = 8,
 };
 

@@ -11,6 +11,7 @@
 enum {
     PAG_MOST_LENGTH = 258,
     PAG_WINDOW = 32768, /* how far back a copy may reach */
+    PAG_UNKNOWN = 0x8000,
     PAG_BEHIND = PAG_MOST_LENGTH + 80, /* bytes behind a limit that may be written */
     PAG_LEAST_LITERAL_BITS = 9,
     PAG_LITERAL_BITS = 12,
@@ -33,6 +34,8 @@ typedef enum pag_block {
 typedef struct pag_inflate {
     pag_in in;
     pag_feed *feed; /* where more input comes from, or null */
+    const uint8_t *data; /* with stop set: where the bits are counted from */
+    uint64_t stop; /* the bit at which the stream is taken to end, or 0. A block has to begin there. */
     pag_block block;
     bool is_last;
     bool is_fixed; /* the tables are those of the format's own codes */
@@ -48,6 +51,18 @@ typedef struct pag_inflate {
  * broken or cut off.
  */
 bool pag_inflate_until(pag_inflate *z, uint8_t *out, size_t *at, size_t limit);
+
+/*
+ * The same for a stream whose beginning is not known. Values below 256 are bytes, and PAG_UNKNOWN and more are what
+ * stood at a place of the PAG_WINDOW bytes before. These have to stand in front of the first call, in order.
+ */
+bool pag_inflate_wide(pag_inflate *z, uint16_t *out, size_t *at, size_t limit);
+
+/* The first bit from a given one on where a block with codes of its own seems to begin, or end if there is none. */
+uint64_t pag_find_block(pag_inflate *z, const uint8_t *data, size_t size, uint64_t from, uint64_t end);
+
+/* Begins with a block at any bit. */
+void pag_inflate_at(pag_inflate *z, const uint8_t *data, size_t size, uint64_t bit);
 
 /*
  * Reads what is left when all bytes are there: ends of blocks and empty ones, up to the end of the stream, or of what

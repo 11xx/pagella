@@ -70,6 +70,7 @@ static bytes write_theirs(uint32_t w, uint32_t h) {
     }
     png_set_write_fn(png, &b, add_bytes, flush_nothing);
     png_set_compression_level(png, (int)any(10));
+    png_set_compression_mem_level(png, (int)(1U + any(9))); /* small ones make many blocks */
     png_set_compression_strategy(png, (int)any(5));
     png_set_compression_buffer_size(png, 6 + any(any(2) != 0U ? 100 : 100000));
     png_set_IHDR(png, info, w, h, bits, kind, any(3) == 0U ? PNG_INTERLACE_ADAM7 : PNG_INTERLACE_NONE,

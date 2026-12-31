@@ -57,6 +57,15 @@ Stretches of rows that can be read by themselves are shared out: the pieces of o
 
 If anything is wrong, the file is read in order, and that decides. For a sink, bands are read in order as well, since one of them may be half of the picture. (`read.c`)
 
+Large files that say nothing about parts are cut into zones, each of which begins where a block of the deflate stream seems to begin. (`zones.c`)
+
+- **Finding blocks.** The first bits of a block with codes of its own are tested at 48 places at a time, then the lengths of its codes, which have to fill them exactly. If a search ends in vain before any other finds one, as in files of a single block, the file is read in order.
+- **Unknown bytes.** A copy may reach 32 KiB back, into the zone before, which is not known yet. A zone is therefore read as numbers of 16 bits: a byte, or the place of an unknown byte. Once the zone before is finished, the numbers are looked up in one table of what each of them stands for.
+- **Rows.** They are restored from the first one on whose filter does not look up. The few before it wait for the zone in front.
+- **Proof.** Each zone has to end at the very bit where the next one begins. The first zone begins where the stream does, so all of them together are what reading in order finds, and a place that only looked like a block cannot go unnoticed. The checksums of the zones are joined and compared as well.
+
+This costs 1.4 to 1.9 times the work of reading in order. It is done with three threads or more, for streams of 1 MiB and more that begin with codes of their own and unpack to at most 8 times their size, as photographs and maps do. There four threads take about half as long as one. Most screenshots gain too little, or lose. Interlaced pictures are always read in order, and so are files without `piEC` whose rows go to a sink.
+
 ## Colours and notes
 
 Profiles, numbers for colours, Exif and XMP pass through the library as they are. (`extras.c`)
@@ -92,9 +101,10 @@ The player draws on a canvas of its own with 8 or 16 bits a channel and gives th
 - sends profiles and notes through files to libpng and back, and the other way round;
 - writes animations and plays them, and plays others that were put together from frames of libpng, beside a plain drawing of what the standard says;
 - writes rows from a function and gives rows to one, compares both with the ways through memory, and lets each call fail;
+- reads large files of libpng on several threads and in order, whole and broken, and compares the pixels;
 - lets each request for memory fail in turn.
 
-All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read in pieces are the same as in order.
+All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read on several threads are the same as in order.
 
 The checks on GitHub run all this with gcc and clang on x86-64 and ARM, and the tests without sanitizers on 32-bit x86 and macOS. The sums that the random test prints have to be the same on all of them. Once a day the fuzzer goes on from what it found before.
 

@@ -14,6 +14,7 @@
 #include "rows_in.h"
 #include "sums.h"
 #include "threads.h"
+#include "zones.h"
 
 enum {
     WORK = 192 * 1024, /* bytes that are read before they become pixels, while they are still at hand */
@@ -491,6 +492,34 @@ static bool read_at_once(job *j, uint32_t asked) {
     return is_fine;
 }
 
+/* For pag_read_zones. room is the memory of a thread for rows on their way. */
+static bool place_zone_rows(const void *context, void *room, const uint8_t *rows, uint32_t count, uint32_t y,
+                            const uint8_t *above, uint8_t *last) {
+    const job *j = context;
+    const size_t size = pag_row_bytes(&j->head, j->head.width);
+    rows_room r = rows_room_at(&j->head, room);
+    if (above != NULL) {
+        memcpy(r.above, above, size);
+    }
+    const grid g = pass_of(&j->head, 0);
+    const bool is_fine = place_rows(j, &r, &g, rows, count, y, j->pixels + (size_t)y * j->stride, above == NULL);
+    memcpy(last, r.above, size);
+    return is_fine;
+}
+
+static bool read_in_zones(const job *j, uint32_t asked) {
+    const pag_zones_task task = {
+        .file = j->file,
+        .size = j->size,
+        .head = &j->head,
+        .memory = j->memory,
+        .room = rows_room_size(&j->head),
+        .context = j,
+        .place = place_zone_rows,
+    };
+    return asked != 1U && j->sink == NULL && pag_read_zones(&task, asked);
+}
+
 pagella_status pagella_read_info(const uint8_t *file, size_t size, pagella_info *info) {
     if (file == NULL || info == NULL) {
         return PAGELLA_BAD_ARGUMENT;
@@ -557,7 +586,7 @@ static pagella_status read_pixels(job *j, const pagella_options *options, uint8_
     /* The form points into its own job. */
     j->form.head = &j->head;
     const uint32_t threads = (options != NULL) ? options->threads : 0U;
-    if (read_at_once(j, threads)) {
+    if (read_at_once(j, threads) || read_in_zones(j, threads)) {
         return PAGELLA_OK;
     }
     if (j->has_sink_failed) {
