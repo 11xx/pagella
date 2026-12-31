@@ -4,13 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "cpu.h"
 #include "little.h"
 #include "prefix_code.h"
-
-#if PAG_X86
-#include <immintrin.h>
-#endif
+#include "vectors.h"
 
 enum {
     WINDOW = 32768,
@@ -302,9 +298,9 @@ static inline uint32_t same_bytes(const uint8_t *a, const uint8_t *b) {
 #endif
 }
 
-#if PAG_X86
+#if PAG_VECTORS
 /* Passes equal bytes, 64 at a time. */
-static PAG_AVX2 size_t extend_avx2(const uint8_t *a, const uint8_t *b, size_t n, size_t most) {
+static PAG_AVX2 size_t extend_quickly(const uint8_t *a, const uint8_t *b, size_t n, size_t most) {
     for (; n + 64U <= most; n += 64U) {
         const __m256i a0 = _mm256_loadu_si256((const __m256i *)(const void *)(a + n));
         const __m256i a1 = _mm256_loadu_si256((const __m256i *)(const void *)(a + n + 32));
@@ -327,9 +323,9 @@ static inline __attribute__((always_inline)) size_t extend(const uint8_t *a, con
         if (more < AT_ONCE) {
             break;
         }
-#if PAG_X86
-        if (n >= 4U * AT_ONCE && n + 64U <= most && pag_cpu_has_avx2()) {
-            n = extend_avx2(a, b, n, most);
+#if PAG_VECTORS
+        if (n >= 4U * AT_ONCE && n + 64U <= most && pag_cpu_has_vectors()) {
+            n = extend_quickly(a, b, n, most);
         }
 #endif
     }

@@ -491,17 +491,18 @@ static void pack_row(const pag_plan *l, const uint8_t *from, uint8_t *to) {
 /* These never leave this file, so how other compilers would pass them does not matter. */
 #pragma GCC diagnostic ignored "-Wpsabi"
 
-/* Sixteen bytes, and what they are with 16 bits. */
-typedef uint8_t bytes16 __attribute__((vector_size(16)));
-typedef int16_t wide16 __attribute__((vector_size(32)));
+/* Some bytes, and what they are with 16 bits. Compilers do badly with more than a register of the processor holds. */
+enum { AT_ONCE = PAG_X86 ? 16 : 8, PARTS = 16 / AT_ONCE };
+typedef uint8_t narrow8 __attribute__((vector_size(AT_ONCE)));
+typedef int16_t wide16 __attribute__((vector_size(2 * AT_ONCE)));
 
 static inline __attribute__((always_inline)) wide16 load_wide(const uint8_t *p) {
-    bytes16 v;
+    narrow8 v;
     memcpy(&v, p, sizeof v);
     return __builtin_convertvector(v, wide16);
 }
 
-/* What a filter looks at for sixteen bytes. */
+/* What a filter looks at for them. */
 typedef struct near {
     wide16 left, up, corner;
 } near;
@@ -661,20 +662,22 @@ static inline __attribute__((always_inline)) pag_filter pick(const uint8_t *row,
                                                              size_t step, bool is_deep) {
     uint32_t cost[PAG_FILTERS] = {0};
     for (size_t i = step; i + 16U <= size;) {
-        wide16 sum[PAG_FILTERS] = {{0}};
-        for (int n = 0; n < 128 && i + 16U <= size; ++n, i += 2U * SAMPLED) {
-            const wide16 here = load_wide(row + i);
-            const near around = load_near(row, above, i, step);
+        wide16 sum[PAG_FILTERS][PARTS] = {{{0}}};
+        for (int n = 0; n < 128 * PARTS && i + 16U <= size; ++n) {
+            const size_t part = (size_t)n % PARTS;
+            const wide16 here = load_wide(row + i + part * AT_ONCE);
+            const near around = load_near(row, above, i + part * AT_ONCE, step);
+            i += (part == PARTS - 1U) ? 2U * SAMPLED : 0U;
             for (int f = PAG_SUB; f < PAG_FILTERS; ++f) {
                 const wide16 rest = (here - guess((pag_filter)f, &around)) << 8 >> 8;
                 const wide16 number = size_of(&rest);
                 const wide16 is_large = number > LARGE;
-                sum[f] += (number & ~is_large) | (LARGE & is_large);
+                sum[f][part] += (number & ~is_large) | (LARGE & is_large);
             }
         }
         for (int f = PAG_SUB; f < PAG_FILTERS; ++f) {
             for (int k = 0; k < 16; ++k) {
-                const int value = sum[f][k];
+                const int value = sum[f][k / AT_ONCE][k % AT_ONCE];
                 cost[f] += (uint32_t)value * ((is_deep && k % 2 == 0) ? 8U : 1U);
             }
         }
@@ -689,12 +692,12 @@ static inline __attribute__((always_inline)) pag_filter pick(const uint8_t *row,
 /* Bytes behind the row that are read and written mean nothing. */
 static inline __attribute__((always_inline)) void
 filter_with(pag_filter filter, const uint8_t *row, const uint8_t *above, uint8_t *out, size_t size, size_t step) {
-    for (size_t i = step; i < size; i += 16U) {
+    for (size_t i = step; i < size; i += AT_ONCE) {
         const near around = load_near(row, above, i, step);
         const wide16 v = load_wide(row + i) - guess(filter, &around);
-        const bytes16 coded = __builtin_convertvector(v, bytes16);
+        const narrow8 coded = __builtin_convertvector(v, narrow8);
         const size_t n = size - i;
-        memcpy(out + i, &coded, (n < 16U) ? n : 16U);
+        memcpy(out + i, &coded, (n < AT_ONCE) ? n : AT_ONCE);
     }
 }
 
