@@ -184,9 +184,29 @@ static void end_alone(void) {
     free(f.at);
 }
 
+/* A picture that says something about its colours, or has a note. */
+static file with_chunks(chunk first, chunk second) {
+    file f = begin(1, 1, 8, PAG_GREY);
+    add(&f, first.name, first.data, first.size);
+    if (second.name != NULL) {
+        add(&f, second.name, second.data, second.size);
+    }
+    add_stored(&f, "IDAT", NULL, 0, (const uint8_t[2]){0, 1}, 2);
+    return f;
+}
+
+/* Only one way of compression has a number. */
+static void read_strange_text(void) {
+    file f = with_chunks((chunk){"iTXt", "XML:com.adobe.xmp\0\1\1\0\0abc", 25}, (chunk){0});
+    pagella_extras *e = NULL;
+    CHECK(pagella_read_extras(f.at, f.size, NULL, &e) == PAGELLA_OK && e->xmp == NULL && e->xmp_size == 0U);
+    pagella_free(e);
+    free(f.at);
+}
+
 /* With a number it runs only that one of the cases. */
 int main(int argc, char **argv) {
-    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide, see_through_colours, end_alone};
+    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide, see_through_colours, end_alone, read_strange_text};
     for (int i = 0; i < (int)(sizeof cases / sizeof *cases); ++i) {
         if (argc < 2 || atoi(argv[1]) == i) {
             cases[i]();

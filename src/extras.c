@@ -269,7 +269,10 @@ static void read_xmp(found *f, const uint8_t *p, uint32_t length) {
     if (f->xmp.size != 0U || length < XMP_FRONT || memcmp(p, xmp_front, XMP_NAME) != 0) {
         return;
     }
-    const bool is_packed = p[XMP_NAME] == 1U && p[XMP_NAME + 1] == 0U;
+    const bool is_packed = p[XMP_NAME] == 1U;
+    if (p[XMP_NAME] > 1U || (is_packed && p[XMP_NAME + 1] != 0U)) { /* only one way of compression has a number */
+        return;
+    }
     size_t at = XMP_NAME + 2;
     for (int i = 0; i < 2; ++i) { /* the language and the translated name */
         const uint8_t *end = (at < length) ? memchr(p + at, 0, length - at) : NULL;
@@ -282,7 +285,7 @@ static void read_xmp(found *f, const uint8_t *p, uint32_t length) {
     if (is_packed && !unpack(f, p + at, length - at, false, &made)) {
         return;
     }
-    if (p[XMP_NAME] <= 1U && made.size != 0U && memchr(made.bytes, 0, made.size) == NULL) {
+    if (made.size != 0U && memchr(made.bytes, 0, made.size) == NULL) {
         f->xmp = made;
     } else {
         f->memory += (made.made != NULL) ? made.size : 0U;
