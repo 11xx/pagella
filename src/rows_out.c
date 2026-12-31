@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "little.h"
 #include "unfilter.h"
 
 #if PAG_X86
@@ -33,11 +34,11 @@ static uint32_t find_place(const pag_plan *l, uint32_t colour) {
     return h;
 }
 
-/* A pixel as it stands in memory, but for a byte that means nothing. */
+/* A pixel with its first byte lowest, but for a byte that means nothing. */
 static inline uint32_t load_pixel(const uint8_t *p, uint32_t bytes, uint32_t always) {
     uint32_t v = 0;
     memcpy(&v, p, bytes);
-    return v | always;
+    return pag_little32(v) | always;
 }
 
 /* How many pixels from p on equal the one before p, as far as that is quick to tell. */

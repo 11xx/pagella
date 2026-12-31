@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "little.h"
 #include "prefix_code.h"
 
 #if PAG_X86
@@ -135,7 +136,7 @@ static inline uint32_t symbol_of(const pag_deflate *d, uint32_t distance) {
 static inline uint64_t load(const uint8_t *p) {
     uint64_t v;
     memcpy(&v, p, 8);
-    return v;
+    return pag_little64(v);
 }
 
 static inline void put(bit_out *o, uint64_t bits, uint32_t count) {
@@ -144,7 +145,8 @@ static inline void put(bit_out *o, uint64_t bits, uint32_t count) {
 }
 
 static inline void flush(bit_out *o) {
-    memcpy(o->to, &o->held, 8);
+    const uint64_t bits = pag_little64(o->held);
+    memcpy(o->to, &bits, 8);
     o->to += o->count >> 3U;
     o->held >>= o->count & ~7U;
     o->count &= 7U;

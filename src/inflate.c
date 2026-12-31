@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "little.h"
 
 /*
  * An entry holds the bits to drop at the bottom. Above them stands how many literals it gives, up to three, and these
@@ -329,19 +330,19 @@ static inline __attribute__((always_inline)) bool read_coded(pag_inflate *z, uin
         pag_in_refill(&in);
         uint32_t e = z->literals[in.held & mask];
         if ((e & LITERALS) != 0U) {
-            uint32_t some = e >> 8U;
+            uint32_t some = pag_little32(e >> 8U);
             memcpy(out + pos, &some, 4);
             pos += e >> COUNT_SHIFT & 3U;
             pag_in_drop(&in, e & DROP);
             e = z->literals[in.held & mask];
             if ((e & LITERALS) != 0U) {
-                some = e >> 8U;
+                some = pag_little32(e >> 8U);
                 memcpy(out + pos, &some, 4);
                 pos += e >> COUNT_SHIFT & 3U;
                 pag_in_drop(&in, e & DROP);
                 e = z->literals[in.held & mask];
                 if ((e & LITERALS) != 0U) {
-                    some = e >> 8U;
+                    some = pag_little32(e >> 8U);
                     memcpy(out + pos, &some, 4);
                     pos += e >> COUNT_SHIFT & 3U;
                     pag_in_drop(&in, e & DROP);

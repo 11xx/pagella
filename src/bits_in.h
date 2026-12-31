@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "little.h"
+
 /* Takes bits lowest first. Behind the end come zeros, and pag_in_is_over tells when some of them were taken. */
 typedef struct pag_in {
     uint64_t held;
@@ -28,16 +30,14 @@ static inline void pag_in_refill_slowly(pag_in *in) {
 
 /* At least 56 bits are held afterwards. */
 static inline void pag_in_refill(pag_in *in) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     if (in->end - in->next >= 8) {
         uint64_t word;
         memcpy(&word, in->next, 8);
-        in->held |= word << in->count;
+        in->held |= pag_little64(word) << in->count;
         in->next += (63U - in->count) >> 3U;
         in->count |= 56U;
         return;
     }
-#endif
     pag_in_refill_slowly(in);
 }
 
