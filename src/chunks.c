@@ -124,11 +124,32 @@ static void read_transparency(const uint8_t *p, uint32_t length, pag_head *h) {
     }
 }
 
-/* Of several chunks that say what the colours mean, the one of the highest rank counts. */
+/* Of several chunks that say what the colours mean, the one of the highest rank counts, and of the same the first. */
 static void rank_colours(pag_head *h, pag_rank rank, bool has_colours) {
-    if (rank >= h->colour_rank) {
+    if (rank > h->colour_rank) {
         h->colour_rank = rank;
         h->has_colours = has_colours;
+    }
+}
+
+/* Takes a chunk about colours. What makes no sense is as if it were not there, but profiles are not looked into. */
+static void read_meaning(const uint8_t *chunk, uint32_t length, pag_head *h) {
+    static const uint8_t srgb[4] = {1, 13, 0, 1};
+    const uint8_t *p = chunk + PAG_CHUNK_HEAD;
+    if (pag_is_named(chunk, "cICP") && length == 4U && p[0] != 0U && p[1] != 0U && p[2] == 0U && p[3] <= 1U) {
+        rank_colours(h, PAG_RANK_CICP, memcmp(p, srgb, sizeof srgb) != 0);
+    } else if (pag_is_named(chunk, "iCCP")) {
+        rank_colours(h, PAG_RANK_ICC, true);
+    } else if (pag_is_named(chunk, "sRGB") && length == 1U && p[0] < 4U) {
+        rank_colours(h, PAG_RANK_SRGB, false);
+    } else if ((pag_is_named(chunk, "gAMA") && length == 4U) || (pag_is_named(chunk, "cHRM") && length == 32U)) {
+        uint32_t any = 0;
+        for (uint32_t i = 0; i < length; i += 4U) {
+            any |= pag_number(p + i);
+        }
+        if (any != 0U && any <= PAG_CHUNK_MOST) {
+            rank_colours(h, PAG_RANK_NUMBERS, true);
+        }
     }
 }
 
@@ -144,15 +165,6 @@ static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head
     }
     if (pag_is_named(chunk, "tRNS")) {
         read_transparency(p, length, h);
-    } else if (pag_is_named(chunk, "cICP") && length == 4U) {
-        static const uint8_t srgb[4] = {1, 13, 0, 1};
-        rank_colours(h, PAG_RANK_CICP, memcmp(p, srgb, sizeof srgb) != 0);
-    } else if (pag_is_named(chunk, "iCCP")) {
-        rank_colours(h, PAG_RANK_ICC, true);
-    } else if (pag_is_named(chunk, "sRGB")) {
-        rank_colours(h, PAG_RANK_SRGB, false);
-    } else if (pag_is_named(chunk, "gAMA") || pag_is_named(chunk, "cHRM")) {
-        rank_colours(h, PAG_RANK_NUMBERS, true);
     } else if (pag_is_named(chunk, PAG_PIECES_NAME) && length == 4U) {
         h->piece_rows = pag_number(p);
     } else if (pag_is_named(chunk, "acTL") && length == 8U && h->frames == 0U && pag_number(p) <= PAG_CHUNK_MOST) {
@@ -160,6 +172,8 @@ static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head
         h->loops = pag_number(p + 4);
     } else if (is_needed) {
         return pag_is_named(chunk, "IHDR") || pag_is_named(chunk, "IEND") ? PAGELLA_DAMAGED : PAGELLA_UNSUPPORTED;
+    } else {
+        read_meaning(chunk, length, h);
     }
     return PAGELLA_OK;
 }

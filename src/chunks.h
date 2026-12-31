@@ -31,7 +31,7 @@ typedef enum pag_kind {
  */
 #define PAG_PIECES_NAME "piEC"
 
-/* What says what the colours mean: the last one that a file has counts. */
+/* What says what the colours mean: the last one of these that a file has counts. */
 typedef enum pag_rank {
     PAG_RANK_NOTHING = 0,
     PAG_RANK_NUMBERS, /* gAMA and cHRM */

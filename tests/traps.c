@@ -204,9 +204,42 @@ static void read_strange_text(void) {
     free(f.at);
 }
 
+/* The info says that there are other colours if and only if the extras tell which. */
+static void name_colours(chunk first, chunk second, bool are_other) {
+    file f = with_chunks(first, second);
+    pagella_info info;
+    pagella_extras *e = NULL;
+    CHECK(pagella_read_info(f.at, f.size, &info) == PAGELLA_OK && info.has_colours == are_other);
+    CHECK(pagella_read_extras(f.at, f.size, NULL, &e) == PAGELLA_OK);
+    const bool has_numbers = e->gamma != 0U || e->chromaticities[0] != 0U;
+    CHECK(((e->primaries != 0U) ? e->primaries != 1U : e->srgb == PAGELLA_NOT_SAID && has_numbers) == are_other);
+    pagella_free(e);
+    free(f.at);
+}
+
+static void name_all_colours(void) {
+    static const char white[33] = "\0\0\1";
+    const chunk p3 = {"cICP", "\x0C\x0D\0\1", 4};
+    const chunk srgb = {"cICP", "\1\x0D\0\1", 4};
+    const chunk gamma = {"gAMA", "\0\0\xB1\x8F", 4};
+    name_colours(p3, srgb, true);
+    name_colours(srgb, p3, false);
+    name_colours(gamma, (chunk){"sRGB", "", 1}, false);
+    name_colours(gamma, (chunk){"sRGB", "\4", 1}, true);
+    name_colours(gamma, (chunk){"sRGB", "", 0}, true);
+    name_colours(gamma, (chunk){"cICP", "\1\x0D\1\1", 4}, true);
+    name_colours(gamma, (chunk){"cICP", "\1\x0D\0\2", 4}, true);
+    name_colours(gamma, (chunk){"cICP", "\1\0\0\1", 4}, true);
+    name_colours((chunk){"gAMA", "\0\0\0", 4}, (chunk){"gAMA", "\0\0\1", 3}, false);
+    name_colours((chunk){"gAMA", "\x80\0\0", 4}, (chunk){"cHRM", white, 31}, false);
+    name_colours((chunk){"cHRM", white, 32}, (chunk){0}, true);
+    name_colours((chunk){"cHRM", white + 4, 28}, (chunk){"iDOT", "", 0}, false);
+}
+
 /* With a number it runs only that one of the cases. */
 int main(int argc, char **argv) {
-    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide, see_through_colours, end_alone, read_strange_text};
+    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide,       see_through_colours, end_alone,
+                                   read_strange_text,     name_all_colours};
     for (int i = 0; i < (int)(sizeof cases / sizeof *cases); ++i) {
         if (argc < 2 || atoi(argv[1]) == i) {
             cases[i]();

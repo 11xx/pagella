@@ -74,7 +74,7 @@ Profiles, numbers for colours, Exif and XMP pass through the library as they are
 - An ICC profile for RGB may not stand in a file of grey, so grey pictures are written by index then.
 - If a chunk is there twice, the first one counts. Damaged ones, and those that break the rules, are as if they were not there. They never cost any pixels.
 - A profile begins with its size, and unpacking stops as soon as there is more. Text stops at the limit of memory.
-- When a file has several ways to say what its colours mean, all are given. The standard has an order: `cICP`, `iCCP`, `sRGB`, then `gAMA` and `cHRM`. `pagella_read_info` follows it.
+- When a file has several ways to say what its colours mean, all are given. The standard has an order: `cICP`, `iCCP`, `sRGB`, then `gAMA` and `cHRM`. `pagella_read_info` follows it, but does not unpack a profile, so that a damaged one counts there.
 
 ## Animations
 
