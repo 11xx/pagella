@@ -86,7 +86,7 @@ static void read_transparency(const uint8_t *p, uint32_t length, pag_head *h) {
         h->has_key = h->colour_count != 0U && length <= h->colour_count;
     } else if ((h->kind == PAG_GREY && length == 2U) || (h->kind == PAG_RGB && length == 6U)) {
         for (uint32_t i = 0; i < length / 2U; ++i) {
-            h->key[i] = (uint16_t)((uint32_t)p[2U * i] << 8U | p[2U * i + 1U]);
+            h->key[i] = (uint16_t)(((uint32_t)p[2U * i] << 8U | p[2U * i + 1U]) & ((1U << h->bits) - 1U));
         }
         h->has_key = true;
     }

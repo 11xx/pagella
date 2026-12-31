@@ -8,6 +8,7 @@
 
 #include "check.h"
 #include "pagella.h"
+#include "sums.h"
 
 static uint64_t state;
 
@@ -129,6 +130,25 @@ static bytes write_theirs(uint32_t w, uint32_t h) {
     return b;
 }
 
+/* Bits of a transparent colour above those of a sample mean nothing, whatever they are. */
+static void spoil_key(bytes *b) {
+    const uint32_t bits = b->at[24];
+    const uint32_t kind = b->at[25];
+    for (size_t at = 8; bits < 16U && kind != PNG_COLOR_TYPE_PALETTE && memcmp(b->at + at + 4U, "IDAT", 4) != 0;) {
+        const size_t length = (size_t)b->at[at + 2U] << 8U | b->at[at + 3U];
+        if (memcmp(b->at + at + 4U, "tRNS", 4) == 0) {
+            for (size_t i = 0; i < length; i += 2U) {
+                b->at[at + 8U + i] = 0xA5;
+            }
+            const uint32_t sum = pag_crc(0, b->at + at + 4U, length + 4U);
+            for (uint32_t k = 0; k < 4U; ++k) {
+                b->at[at + 8U + length + k] = (uint8_t)(sum >> (24U - 8U * k));
+            }
+        }
+        at += length + 12U;
+    }
+}
+
 /* As red, green, blue and alpha, with as many bits as the file has, but at least 8. */
 static uint8_t *read_theirs(bytes *b, uint32_t w, uint32_t h, int is_wide) {
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
@@ -207,6 +227,9 @@ int main(int argc, char **argv) {
         const uint32_t w = 1U + any(most);
         const uint32_t h = 1U + any(most);
         bytes b = write_theirs(w, h);
+        if (s % 3U == 0U) {
+            spoil_key(&b);
+        }
         pagella_info info;
         if (pagella_read_info(b.at, b.size, &info) != PAGELLA_OK || info.width != w || info.height != h) {
             printf("picture %u: no sound head\n", s);
