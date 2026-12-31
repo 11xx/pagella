@@ -192,13 +192,15 @@ static void compare_with_theirs(const uint8_t *file, size_t size, const pagella_
         CHECK(strcmp(text->key, "XML:com.adobe.xmp") == 0 && text->compression == PNG_ITXT_COMPRESSION_NONE);
         CHECK(text->itxt_length == e->xmp_size && memcmp(text->text, e->xmp, e->xmp_size) == 0);
     }
+    /* libpng before 1.6.47 tells of numbers that a profile or a mark only implies. */
+    const int is_implied = png_access_version_number() < 10647U && (has_profile || e->srgb != PAGELLA_NOT_SAID);
     png_fixed_point g = 0;
-    CHECK((png_get_gAMA_fixed(png, info, &g) != 0) == (e->gamma != 0U) && fixed(g) == e->gamma);
+    CHECK(is_implied || ((png_get_gAMA_fixed(png, info, &g) != 0) == (e->gamma != 0U) && fixed(g) == e->gamma));
     png_fixed_point c[8] = {0};
-    CHECK((png_get_cHRM_fixed(png, info, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5], &c[6], &c[7]) != 0) ==
-          (e->chromaticities[0] != 0U));
+    CHECK(is_implied || (png_get_cHRM_fixed(png, info, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5], &c[6], &c[7]) != 0) ==
+                            (e->chromaticities[0] != 0U));
     for (int i = 0; i < 8; ++i) {
-        CHECK(fixed(c[i]) == e->chromaticities[i]);
+        CHECK(is_implied || fixed(c[i]) == e->chromaticities[i]);
     }
     int intent = -1;
     CHECK((png_get_sRGB(png, info, &intent) != 0) == (e->srgb != PAGELLA_NOT_SAID));
