@@ -8,7 +8,8 @@ INCLUDEDIR ?= $(PREFIX)/include
 PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
 VERSION := $(shell cat VERSION)
 
-STRICT = -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes \
+# macOS hides the number of processors from programs that ask for POSIX alone.
+STRICT = -std=c11 -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes \
          -Wmissing-prototypes -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 -Wimplicit-fallthrough
 # Compilers that join a product and a sum round once and not twice, and the files would depend on that.
 FLAGS = $(STRICT) $(CFLAGS) $(WERROR) -ffp-contract=off -Iinclude -Isrc -fvisibility=hidden -pthread -MMD -MP
@@ -37,6 +38,8 @@ $(OUT)/tests/no_memory: tests/no_memory.c $(LIBRARY) Makefile
 
 try: $(OUT)/tests/try $(OUT)/tests/time_read
 
+# RUNNER starts programs for another processor, such as qemu-aarch64 for CC=aarch64-linux-gnu-gcc.
+RUNNER ?=
 # Each test takes the number of its first case and how many follow. Another FIRST gives other cases.
 FIRST ?= 0
 RANDOM_COUNT ?= 2500
@@ -56,7 +59,7 @@ $(OUT)/deep.txt: RUN = $(FIRST) $(DEEP_COUNT)
 $(OUT)/rows.txt: RUN = $(FIRST) $(ROWS_COUNT)
 $(OUT)/moving.txt: RUN = $(FIRST) $(MOVING_COUNT)
 $(OUT)/%.txt: $(OUT)/tests/% always
-	@$< $(RUN) > $@.part || { cat $@.part; exit 1; }
+	@$(RUNNER) $< $(RUN) > $@.part || { cat $@.part; exit 1; }
 	@mv $@.part $@
 	@tail -n 1 $@
 
