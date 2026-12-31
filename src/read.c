@@ -19,6 +19,7 @@ enum {
     WORK = 192 * 1024, /* bytes that are read before they become pixels, while they are still at hand */
     SUM_STEP = 16 * 1024, /* bytes after which their checksum follows */
     PASSES = 7,
+    AT_ONCE = 8, /* rows of a pass that are restored before they are spread out */
     GIVEN = 1024 * 1024, /* bytes of pixels that a sink gets at once, or one row */
 };
 
@@ -44,18 +45,19 @@ typedef struct job {
 typedef struct rows_room {
     uint8_t *unfilter; /* for rows that go straight into pixels */
     uint8_t *row, *above; /* for others: one that is being restored, and the one before */
-    uint8_t *spread; /* pixels of an interlaced row */
+    uint8_t *pass; /* pixels of an interlaced picture: the row before, and those that are being spread out */
 } rows_room;
 
 static uint64_t rows_room_size(const pag_head *h) {
-    return pag_unfilter_room(h->width) + (uint64_t)pag_row_bytes(h, h->width) * 2U + (uint64_t)h->width * 8U;
+    return pag_unfilter_room(h->width) + (uint64_t)pag_row_bytes(h, h->width) * 2U +
+           (h->is_interlaced ? (uint64_t)h->width * 4U * (AT_ONCE + 1U) : 0U);
 }
 
 static rows_room rows_room_at(const pag_head *h, uint8_t *memory) {
     rows_room r = {.unfilter = memory};
     r.row = memory + pag_unfilter_room(h->width);
     r.above = r.row + pag_row_bytes(h, h->width);
-    r.spread = r.above + pag_row_bytes(h, h->width);
+    r.pass = r.above + pag_row_bytes(h, h->width);
     return r;
 }
 
@@ -78,6 +80,51 @@ static grid pass_of(const pag_head *h, uint32_t pass) {
     return g;
 }
 
+/* Puts a row of a pass where its pixels belong. */
+static void spread_row(const job *j, const grid *g, uint32_t y, const uint8_t *from) {
+    const uint32_t bytes = j->form.to_bytes;
+    const size_t step = (size_t)g->across * bytes;
+    uint8_t *to = j->pixels + (size_t)(g->y + y * g->down) * j->stride + (size_t)g->x * bytes;
+    if (g->across == 1U) {
+        memcpy(to, from, (size_t)g->width * bytes);
+    } else if (bytes == 4U) {
+        for (uint32_t x = 0; x < g->width; ++x) {
+            memcpy(to + x * step, from + (size_t)x * 4U, 4);
+        }
+    } else if (bytes == 3U) {
+        for (uint32_t x = 0; x < g->width; ++x) {
+            memcpy(to + x * step, from + (size_t)x * 3U, 3);
+        }
+    } else {
+        for (uint32_t x = 0; x < g->width; ++x) {
+            memcpy(to + x * step, from + (size_t)x * bytes, bytes);
+        }
+    }
+}
+
+/* The same as place_rows for a pass of a picture whose rows can go straight into pixels. */
+static bool place_pass(const job *j, rows_room *room, const grid *g, const uint8_t *rows, uint32_t count, uint32_t y,
+                       bool is_first) {
+    pag_move move = j->form.move;
+    move.width = g->width;
+    const size_t line = (size_t)g->width * move.from_bytes + 1U;
+    const size_t size = (size_t)g->width * move.to_bytes;
+    uint8_t *made = room->pass + size;
+    for (uint32_t done = 0; done < count;) {
+        const uint32_t some = (count - done < AT_ONCE) ? count - done : AT_ONCE;
+        const uint8_t *above = (is_first && done == 0U) ? NULL : room->pass;
+        if (!pag_unfilter_rows(&move, rows + done * line, some, above, made, size, room->unfilter)) {
+            return false;
+        }
+        for (uint32_t i = 0; i < some; ++i) {
+            spread_row(j, g, y + done + i, made + i * size);
+        }
+        memcpy(room->pass, made + (some - 1U) * size, size);
+        done += some;
+    }
+    return true;
+}
+
 /*
  * Turns filtered rows into pixels, from row y of a grid on, which goes to a place that a pass has no use for. The first
  * one of a piece has nothing above it.
@@ -85,7 +132,10 @@ static grid pass_of(const pag_head *h, uint32_t pass) {
 static bool place_rows(const job *j, rows_room *room, const grid *g, const uint8_t *rows, uint32_t count, uint32_t y,
                        uint8_t *place, bool is_first) {
     const pag_form *f = &j->form;
-    if (f->move.from_bytes != 0U && !j->head.is_interlaced && pag_can_unfilter_rows()) {
+    if (f->move.from_bytes != 0U && pag_can_unfilter_rows()) {
+        if (j->head.is_interlaced) {
+            return place_pass(j, room, g, rows, count, y, is_first);
+        }
         return pag_unfilter_rows(&f->move, rows, count, is_first ? NULL : place - j->stride, place, j->stride,
                                  room->unfilter);
     }
@@ -102,12 +152,8 @@ static bool place_rows(const job *j, rows_room *room, const grid *g, const uint8
         memcpy(room->row, from + 1, size);
         pag_unfilter((pag_filter)from[0], room->row, room->above, size, step);
         if (j->head.is_interlaced) {
-            uint8_t *to = j->pixels + (size_t)(g->y + (y + i) * g->down) * j->stride;
-            pag_row_place(f, room->row, g->width, room->spread);
-            for (uint32_t x = 0; x < g->width; ++x) {
-                memcpy(to + (size_t)(g->x + x * g->across) * f->to_bytes, room->spread + (size_t)x * f->to_bytes,
-                       f->to_bytes);
-            }
+            pag_row_place(f, room->row, g->width, room->pass);
+            spread_row(j, g, y + i, room->pass);
         } else {
             pag_row_place(f, room->row, g->width, place + i * j->stride);
         }
