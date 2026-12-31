@@ -2,8 +2,8 @@
 
 ## Writing
 
-1. **Colours.** A picture of up to 256 colours is written by index, or as grey when it is grey. An alpha that is 255 everywhere is left out. (`rows_out.c`)
-2. **Filters.** Rows of text and windows stay as they are, because exact pixels repeat. Rows of photographs and slopes, in which most bytes differ a little from their neighbours, get the filter that leaves the smallest numbers in a sample of the row. (`rows_out.c`)
+1. **Colours.** A picture of up to 256 colours is written by index, or as grey when it is grey. An alpha that is 255 everywhere is left out. For pictures of 16 bits a first look finds out whether 8 are enough, since many programs only repeat the upper byte. (`rows_out.c`, `layout.c`)
+2. **Filters.** Rows of text and windows stay as they are, because exact pixels repeat. Rows of photographs and slopes, in which most bytes differ a little from their neighbours, get the filter that leaves the smallest numbers in a sample of the row. With 16 bits the upper bytes count eight times as much, because the lower ones are mostly noise. (`rows_out.c`)
 3. **Marks.** One bit for each byte says whether it equals the pixel before, another whether it equals the row above. Long repeats are then found by counting bits. (`deflate.c`)
 4. **Copies.** Other repeats are looked for from byte to byte, among the last two places that begin with the same bytes. When nothing is found for a while, only the marks are asked until something repeats again. In filtered rows that happens early, since copies seldom pay there. (`deflate.c`)
 
@@ -42,7 +42,7 @@ Profiles, numbers for colours, Exif and XMP pass through the library as they are
 `make -j8 check` builds the library four ways: plainly, with the address and undefined behaviour sanitizers, without vector code, and with the thread sanitizer. Each build
 
 - reads random files from libpng, of all kinds of colour, depth, filter and interlacing, and compares every pixel with libpng;
-- writes random pictures with one thread and with several, compares the files, and reads them with libpng and by itself;
+- writes random pictures of 8 and of 16 bits with one thread and with several, compares the files, and reads them with libpng and by itself;
 - reads files that were broken in many ways, most of them with checksums that were made right again;
 - sends profiles and notes through files to libpng and back, and the other way round;
 - lets each request for memory fail in turn.

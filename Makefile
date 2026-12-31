@@ -43,11 +43,14 @@ RANDOM_COUNT ?= 2500
 DAMAGE_COUNT ?= 2000
 KINDS_COUNT ?= 5000
 EXTRAS_COUNT ?= 1000
-test: $(OUT)/kinds.txt $(OUT)/random.txt $(OUT)/damage.txt $(OUT)/no_memory.txt $(OUT)/calls.txt $(OUT)/extras.txt
+DEEP_COUNT ?= 1000
+test: $(OUT)/kinds.txt $(OUT)/random.txt $(OUT)/damage.txt $(OUT)/no_memory.txt $(OUT)/calls.txt $(OUT)/extras.txt \
+    $(OUT)/deep.txt
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
 $(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)
 $(OUT)/extras.txt: RUN = $(FIRST) $(EXTRAS_COUNT)
+$(OUT)/deep.txt: RUN = $(FIRST) $(DEEP_COUNT)
 $(OUT)/%.txt: $(OUT)/tests/% always
 	@$< $(RUN) > $@.part || { cat $@.part; exit 1; }
 	@mv $@.part $@
@@ -57,6 +60,8 @@ $(OUT)/%.txt: $(OUT)/tests/% always
 check: check-strict check-sanitized check-plain check-threads check-header
 	cmp $(OUT)/strict/random.txt $(OUT)/sanitized/random.txt
 	cmp $(OUT)/strict/random.txt $(OUT)/plain/random.txt
+	cmp $(OUT)/strict/deep.txt $(OUT)/sanitized/deep.txt
+	cmp $(OUT)/strict/deep.txt $(OUT)/plain/deep.txt
 	@echo "all checks passed"
 check-strict:
 	$(MAKE) --no-print-directory OUT=$(OUT)/strict WERROR=-Werror test
@@ -66,7 +71,7 @@ check-plain:
 	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DWT_PLAIN' test
 check-threads:
 	$(MAKE) --no-print-directory OUT=$(OUT)/thread WERROR=-Werror CFLAGS='-O1 -g -fsanitize=thread' \
-	    RANDOM_COUNT=300 $(OUT)/thread/random.txt
+	    RANDOM_COUNT=300 DEEP_COUNT=200 $(OUT)/thread/random.txt $(OUT)/thread/deep.txt
 check-header:
 	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pagella.h
 

@@ -89,6 +89,9 @@ bool pag_is_whole(uint32_t adler, uint32_t said);
 
 pagella_status pag_read_head(const uint8_t *file, size_t size, pag_head *head);
 
+/* Whether all pixels are grey, as far as the head tells. */
+bool pag_is_grey(const pag_head *h);
+
 /* The bytes of a row without that of its filter. */
 size_t pag_row_bytes(const pag_head *h, uint32_t width);
 uint32_t pag_samples(pag_kind kind);

@@ -5,15 +5,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "chunks.h"
+#include "layout.h"
 
 enum {
     PAG_PLACE_BITS = 11,
+    PAG_ROWS_BEHIND = 64, /* bytes behind rows that may be read and written */
 };
 
 /* How a picture's pixels stand in the file. */
 typedef struct pag_plan {
-    pagella_layout layout; /* of the rows that are given */
+    pagella_layout layout; /* of the rows that are given, or RGBA for a deep one, whose rows become that on the way */
+    bool is_deep;
+    pag_shape shape; /* these are for a deep layout */
+    pag_facts facts;
     uint32_t width;
     pag_kind kind;
     uint32_t bits;
@@ -27,23 +31,27 @@ typedef struct pag_plan {
     uint16_t place[1 << PAG_PLACE_BITS];
 } pag_plan;
 
+/* An ICC profile is for colours or for grey, and the file has to have the same. */
+typedef enum pag_profile {
+    PAG_NO_PROFILE = 0,
+    PAG_RGB_PROFILE,
+    PAG_GREY_PROFILE, /* only with a layout of grey */
+} pag_profile;
+
 /*
  * Finds the shortest kind that keeps all pixels exact: begins, looks at rows as often as there are some, as far as it
- * takes, and ends.
+ * takes, and ends. room is for four bytes a pixel.
  */
 void pag_plan_begin(pag_plan *plan, pagella_layout layout, uint32_t width);
-void pag_plan_look(pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t rows);
-void pag_plan_end(pag_plan *plan);
-
-/* Makes grey pictures indexed ones, whose colours are red, green and blue. */
-void pag_plan_avoid_grey(pag_plan *plan);
+void pag_plan_look(pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room);
+void pag_plan_end(pag_plan *plan, pag_profile profile);
 
 /*
  * Turns rows into those of the file, each behind the byte of its filter. The first one is filtered as if nothing were
- * above it. room is for one row, or a byte for each pixel if that is more, and like lines it has 64 bytes to spare
- * behind.
+ * above it. lines have 64 bytes to spare behind, and room is as large as the function behind this one says.
  */
 void pag_rows_filter(const pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
                      uint8_t *room);
+size_t pag_rows_room(const pag_plan *plan);
 
 #endif

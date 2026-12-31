@@ -7,6 +7,7 @@
 #include <png.h>
 
 #include "check.h"
+#include "layouts.h"
 #include "pagella.h"
 #include "same.h"
 #include "sums.h"
@@ -49,11 +50,12 @@ static void read_once(const uint8_t *file, size_t size, size_t memory) {
     const pagella_status status = pagella_read_info(exact, size, &info);
     if (status == PAGELLA_OK && (uint64_t)info.width * info.height < 1U << 22U) {
         const pagella_options options = {.memory = memory};
-        const pagella_layout layout = (pagella_layout)any(6);
+        const pagella_layout layout = (pagella_layout)any(LAYOUTS);
         uint8_t *pixels = NULL;
         const pagella_status read = pagella_read_new(exact, size, &options, layout, &pixels, NULL);
         CHECK((read == PAGELLA_OK) == (pixels != NULL));
-        CHECK(info.bits != 16U || read != PAGELLA_OK);
+        const int fits = info.bits <= looks[layout].bits && (info.is_grey || !is_grey_layout(layout));
+        CHECK(fits || read != PAGELLA_OK);
         pagella_free(pixels);
         check_extras(exact, size, &options);
     }
@@ -99,7 +101,10 @@ static pagella_extras some_extras(uint8_t profile[200]) {
 
 /* What libpng makes of a picture. */
 static uint8_t *write_theirs(const uint8_t *p, uint32_t w, uint32_t h, size_t *size) {
-    png_image image = {.version = PNG_IMAGE_VERSION, .width = w, .height = h, .format = PNG_FORMAT_RGBA};
+    static const uint32_t formats[] = {PNG_FORMAT_RGBA, PNG_FORMAT_LINEAR_RGB_ALPHA, PNG_FORMAT_LINEAR_Y};
+    const uint32_t format = w >= 2U && any(4) == 0U ? formats[1U + any(2)] : formats[0];
+    const uint32_t narrower = format == PNG_FORMAT_RGBA ? 1U : 2U; /* the same bytes make fewer pixels of 16 bits */
+    png_image image = {.version = PNG_IMAGE_VERSION, .width = w / narrower, .height = h, .format = format};
     png_alloc_size_t bytes = PNG_IMAGE_PNG_SIZE_MAX(image);
     uint8_t *file = malloc(bytes);
     CHECK(file != NULL && png_image_write_to_memory(&image, file, &bytes, 0, p, 0, NULL) != 0);

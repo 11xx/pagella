@@ -19,6 +19,15 @@ uint32_t pag_samples(pag_kind kind) {
     return 0;
 }
 
+bool pag_is_grey(const pag_head *h) {
+    for (uint32_t i = 0; i < h->colour_count; ++i) {
+        if (h->colours[i][0] != h->colours[i][1] || h->colours[i][0] != h->colours[i][2]) {
+            return false;
+        }
+    }
+    return h->kind != PAG_RGB && h->kind != PAG_RGBA;
+}
+
 size_t pag_row_bytes(const pag_head *h, uint32_t width) {
     const uint64_t bits = (uint64_t)width * pag_samples(h->kind) * h->bits;
     return (size_t)((bits + 7U) / 8U);

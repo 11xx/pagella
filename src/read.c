@@ -369,6 +369,7 @@ pagella_status pagella_read_info(const uint8_t *file, size_t size, pagella_info 
             .height = h.height,
             .bits = h.bits,
             .has_alpha = h.kind == PAG_GREY_ALPHA || h.kind == PAG_RGBA || h.has_key,
+            .is_grey = pag_is_grey(&h),
             .has_colours = h.has_colours,
         };
     }
@@ -377,7 +378,7 @@ pagella_status pagella_read_info(const uint8_t *file, size_t size, pagella_info 
 
 /* Finds out about a file, and the least stride. */
 static pagella_status begin(job *j, const uint8_t *file, size_t size, pagella_layout layout, uint64_t *stride) {
-    if (file == NULL || (unsigned)layout > PAGELLA_RGBA16) {
+    if (file == NULL || (unsigned)layout >= PAG_LAYOUTS) {
         return PAGELLA_BAD_ARGUMENT;
     }
     *j = (job){.file = file, .size = size};
@@ -466,7 +467,7 @@ const char *pagella_status_text(pagella_status status) {
     case PAGELLA_DAMAGED:
         return "the file is damaged";
     case PAGELLA_UNSUPPORTED:
-        return "the file needs what this library does not know, or a layout with 16 bits";
+        return "the layout cannot hold the file, or the file needs what this library does not know";
     }
     return "unknown";
 }

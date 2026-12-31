@@ -7,6 +7,7 @@
 #include <png.h>
 
 #include "check.h"
+#include "layouts.h"
 #include "pagella.h"
 #include "sums.h"
 
@@ -76,8 +77,10 @@ static bytes write_theirs(uint32_t w, uint32_t h) {
     if (kind == PNG_COLOR_TYPE_PALETTE) {
         png_color set[256];
         uint8_t alpha[256];
+        const uint32_t is_grey = any(2);
         for (uint32_t i = 0; i < colours; ++i) {
             set[i] = (png_color){(uint8_t)any(256), (uint8_t)any(256), (uint8_t)any(256)};
+            set[i] = is_grey != 0U ? (png_color){set[i].red, set[i].red, set[i].red} : set[i];
             alpha[i] = (uint8_t)any(256);
         }
         png_set_PLTE(png, info, set, (int)colours);
@@ -184,33 +187,26 @@ static uint8_t *read_theirs(bytes *b, uint32_t w, uint32_t h, int is_wide) {
 
 static void compare(const bytes *b, const uint8_t *theirs, const pagella_info *info) {
     const uint32_t w = info->width;
-    const pagella_layout layout = info->bits == 16U ? PAGELLA_RGBA16 : (pagella_layout)any(7);
-    const uint32_t size = layout == PAGELLA_RGBA16 ? 8U : layout == PAGELLA_RGB || layout == PAGELLA_BGR ? 3U : 4U;
-    const int is_blue_first = layout >= PAGELLA_BGRA && layout <= PAGELLA_BGR;
-    const int has_alpha = layout == PAGELLA_RGBA || layout == PAGELLA_BGRA;
+    const uint32_t bits = info->bits == 16U ? 16 : 8;
+    const pagella_layout layout = (pagella_layout)any(LAYOUTS);
+    const uint32_t size = bytes_of(layout);
     const size_t stride = (size_t)w * size + (any(2) != 0U ? 0U : any(9));
     uint8_t *mine = malloc(stride * (info->height - 1U) + (size_t)w * size);
     uint8_t *file = malloc(b->size);
     CHECK(mine != NULL && file != NULL);
     memcpy(file, b->at, b->size);
-    CHECK(pagella_read(file, b->size, NULL, layout, mine, stride) == PAGELLA_OK);
-    for (uint32_t y = 0; y < info->height; ++y) {
+    const pagella_status status = pagella_read(file, b->size, NULL, layout, mine, stride);
+    const int fits = looks[layout].bits >= bits && (info->is_grey || !is_grey_layout(layout));
+    CHECK(status == (fits ? PAGELLA_OK : PAGELLA_UNSUPPORTED));
+    for (uint32_t y = 0; y < info->height && (fits || info->is_grey); ++y) {
         for (uint32_t x = 0; x < w; ++x) {
-            const uint8_t *q = mine + y * stride + (size_t)x * size;
             const size_t i = (size_t)y * w + x;
-            if (info->bits == 16U) {
-                CHECK(memcmp(q, theirs + i * 8U, 8) == 0);
-                continue;
+            uint16_t rgba[4] = {theirs[i * 4U], theirs[i * 4U + 1U], theirs[i * 4U + 2U], theirs[i * 4U + 3U]};
+            if (bits == 16U) {
+                memcpy(rgba, theirs + i * 8U, 8);
             }
-            const uint8_t *a = theirs + i * 4U;
-            if (size == 8U) {
-                uint16_t wide[4];
-                memcpy(wide, q, 8);
-                CHECK(wide[0] == a[0] * 257 && wide[1] == a[1] * 257 && wide[2] == a[2] * 257 && wide[3] == a[3] * 257);
-                continue;
-            }
-            CHECK(a[0] == q[is_blue_first ? 2 : 0] && a[1] == q[1] && a[2] == q[is_blue_first ? 0 : 2]);
-            CHECK(size == 3U || q[3] == (has_alpha ? a[3] : 255));
+            CHECK(!info->is_grey || (rgba[0] == rgba[1] && rgba[0] == rgba[2]));
+            CHECK(!fits || holds(layout, mine + y * stride + (size_t)x * size, rgba, bits));
         }
     }
     free(file);

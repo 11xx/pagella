@@ -207,8 +207,7 @@ static pagella_status write_file(job *j, uint32_t asked) {
     const size_t rows = PIECE_BYTES / j->line;
     j->piece_rows = (rows == 0U) ? 1U : (rows < height) ? (uint32_t)rows : height;
     j->count = (height - 1U) / j->piece_rows + 1U;
-    const size_t row = (j->plan.row_bytes > j->picture->width) ? j->plan.row_bytes : j->picture->width;
-    j->share = (lines_room(j) + coded_room(j) + row + PAG_DEFLATE_AROUND + 63U) & ~(size_t)63U;
+    j->share = (lines_room(j) + coded_room(j) + pag_rows_room(&j->plan) + 63U) & ~(size_t)63U;
     const uint32_t threads = pag_threads_for((uint64_t)height * j->line, asked, j->count);
     j->room = HEAD_ROOM + pag_extras_bound(j->extras) + coded_room(j);
     j->file = malloc(j->room);
@@ -229,18 +228,34 @@ static pagella_status write_file(job *j, uint32_t asked) {
     return is_written ? PAGELLA_OK : PAGELLA_NO_MEMORY;
 }
 
+/* False when memory runs out. */
+static bool make_plan(job *j) {
+    const pagella_picture *a = j->picture;
+    uint8_t *room = pag_is_deep(a->layout) ? malloc((size_t)a->width * 4U) : NULL;
+    if (pag_is_deep(a->layout) && room == NULL) {
+        return false;
+    }
+    const pag_shape shape = pag_shape_of(a->layout);
+    const bool has_profile = j->extras != NULL && j->extras->icc_size != 0U;
+    pag_plan_begin(&j->plan, a->layout, a->width);
+    pag_plan_look(&j->plan, a->pixels, a->stride, a->height, room);
+    pag_plan_end(&j->plan, !has_profile                ? PAG_NO_PROFILE
+                           : pag_shape_is_grey(&shape) ? PAG_GREY_PROFILE
+                                                       : PAG_RGB_PROFILE);
+    free(room);
+    return true;
+}
+
 pagella_status pagella_write(const pagella_picture *picture, const pagella_options *options, uint8_t **file,
                              size_t *size) {
     if (picture == NULL || file == NULL || size == NULL || picture->pixels == NULL || picture->width == 0U ||
-        picture->height == 0U || (unsigned)picture->layout > PAGELLA_BGR) {
+        picture->height == 0U || (unsigned)picture->layout >= PAG_LAYOUTS) {
         return PAGELLA_BAD_ARGUMENT;
     }
-    const uint32_t bytes = (picture->layout == PAGELLA_RGB || picture->layout == PAGELLA_BGR) ? 3U : 4U;
-    if (picture->stride / bytes < picture->width) {
-        return PAGELLA_BAD_ARGUMENT;
-    }
+    const pag_shape shape = pag_shape_of(picture->layout);
     const pagella_extras *extras = (options != NULL) ? options->extras : NULL;
-    if (!pag_extras_are_sound(extras)) {
+    if (picture->stride / pag_shape_bytes(&shape) < picture->width ||
+        !pag_extras_are_sound(extras, pag_shape_is_grey(&shape))) {
         return PAGELLA_BAD_ARGUMENT;
     }
     if (picture->width > MOST_SIDE / 8 || picture->height > MOST_SIDE ||
@@ -253,14 +268,9 @@ pagella_status pagella_write(const pagella_picture *picture, const pagella_optio
     }
     j->extras = extras;
     j->picture = picture;
-    pag_plan_begin(&j->plan, picture->layout, picture->width);
-    pag_plan_look(&j->plan, picture->pixels, picture->stride, picture->height);
-    pag_plan_end(&j->plan);
-    if (extras != NULL && extras->icc_size != 0U) {
-        pag_plan_avoid_grey(&j->plan); /* the profile is one for colours */
-    }
     pthread_mutex_init(&j->lock, NULL);
-    const pagella_status status = write_file(j, (options != NULL) ? options->threads : 0U);
+    const pagella_status status =
+        make_plan(j) ? write_file(j, (options != NULL) ? options->threads : 0U) : PAGELLA_NO_MEMORY;
     pthread_mutex_destroy(&j->lock);
     if (status == PAGELLA_OK) {
         uint8_t *shorter = realloc(j->file, j->size);

@@ -23,6 +23,23 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     for (size_t i = 0; first == PAGELLA_OK && i < (size_t)info.width * info.height; ++i) {
         CHECK(a[i * 4U] == b[i * 3U + 2U] && a[i * 4U + 1U] == b[i * 3U + 1U] && a[i * 4U + 2U] == b[i * 3U]);
     }
+    /* Layouts of 16 bits hold everything, and those of grey what is grey. */
+    uint16_t *wide = NULL;
+    uint8_t *bytes = NULL;
+    const pagella_status third = pagella_read_new(data, size, &options, PAGELLA_RGBA16, &bytes, NULL);
+    CHECK(third == first || (first == PAGELLA_UNSUPPORTED && info.bits == 16U));
+    wide = (uint16_t *)(void *)bytes;
+    for (size_t i = 0; first == PAGELLA_OK && i < (size_t)info.width * info.height * 4U; ++i) {
+        CHECK(wide[i] == a[i] * 257U);
+    }
+    uint8_t *grey = NULL;
+    const pagella_status fourth = pagella_read_new(data, size, &options, PAGELLA_GREY16, &grey, NULL);
+    CHECK(fourth == (info.is_grey ? third : PAGELLA_UNSUPPORTED));
+    for (size_t i = 0; fourth == PAGELLA_OK && i < (size_t)info.width * info.height; ++i) {
+        CHECK(memcmp(grey + i * 2U, wide + i * 4U, 2) == 0 && wide[i * 4U] == wide[i * 4U + 1U]);
+    }
+    pagella_free(grey);
+    pagella_free(bytes);
     /* A file that is read in pieces has to be the same without the chunk about them. */
     uint8_t *other = malloc(size);
     CHECK(other != NULL);
@@ -36,8 +53,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         at = (length < size - at - 12U) ? at + length + 12U : size;
     }
     uint8_t *c = NULL;
-    const pagella_status third = pagella_read_new(other, size, &options, PAGELLA_RGBA, &c, NULL);
-    CHECK(first == third);
+    const pagella_status fifth = pagella_read_new(other, size, &options, PAGELLA_RGBA, &c, NULL);
+    CHECK(first == fifth);
     CHECK(first != PAGELLA_OK || memcmp(a, c, (size_t)info.width * info.height * 4U) == 0);
     pagella_free(c);
     free(other);

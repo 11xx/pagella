@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 /*
- * Writes PNG pictures of 8 bits a channel, and reads all still ones.
+ * Writes and reads PNG pictures of up to 16 bits a channel.
  *
  * Unless a comment says otherwise, pointers are not null and are used only during the call that they are passed to. A
  * function that fails leaves its results as they were, all but the pixels of a picture that it was reading. There is no
@@ -25,15 +25,15 @@ typedef enum pagella_status {
     PAGELLA_NOT_PNG,
     PAGELLA_CUT_OFF, /* the file ends too early */
     PAGELLA_DAMAGED, /* the file breaks the rules of the format */
-    PAGELLA_UNSUPPORTED, /* the file has 16 bits a channel, or needs what this library does not know */
+    PAGELLA_UNSUPPORTED, /* the layout cannot hold the file, or this library does not know what it needs */
 } pagella_status;
 
 /* A short English sentence. */
 const char *pagella_status_text(pagella_status status);
 
 /*
- * The samples of a pixel in the order in which they stand in memory. The byte X is ignored, or written as 255. The last
- * one is only for reading: its samples have 16 bits in the byte order of the machine, at any address.
+ * The samples of a pixel in the order in which they stand in memory. The byte X is ignored, or written as 255. Samples
+ * have 8 bits, or 16 where the name ends so: these are in the byte order of the machine, at any address.
  */
 typedef enum pagella_layout {
     PAGELLA_RGB = 0,
@@ -42,7 +42,13 @@ typedef enum pagella_layout {
     PAGELLA_BGRA,
     PAGELLA_BGRX,
     PAGELLA_BGR,
+    PAGELLA_GREY,
+    PAGELLA_GREY_ALPHA,
+    PAGELLA_RGB16,
     PAGELLA_RGBA16,
+    PAGELLA_BGRA16,
+    PAGELLA_GREY16,
+    PAGELLA_GREY_ALPHA16,
 } pagella_layout;
 
 typedef struct pagella_picture {
@@ -68,7 +74,7 @@ typedef enum pagella_srgb {
  * and gamma with chromaticities. Without any of them the colours are sRGB.
  */
 typedef struct pagella_extras {
-    const uint8_t *icc; /* an ICC profile for RGB */
+    const uint8_t *icc; /* an ICC profile: for grey with a layout of grey, and for RGB with others */
     size_t icc_size;
     const uint8_t *exif; /* begins with the byte order, "II" or "MM" */
     size_t exif_size;
@@ -100,7 +106,10 @@ typedef struct pagella_options {
     const pagella_extras *extras; /* for writing, or null. What breaks the rules of PNG is a bad argument. */
 } pagella_options;
 
-/* Writes a complete file to memory that pagella_free releases. Colours are kept where alpha is 0. */
+/*
+ * Writes a complete file to memory that pagella_free releases. Colours are kept where alpha is 0. What the pixels do not
+ * need is left out of the file: an alpha that is full everywhere, colours where all is grey, and 8 of 16 bits.
+ */
 pagella_status pagella_write(const pagella_picture *picture, const pagella_options *options, uint8_t **file,
                              size_t *size);
 
@@ -109,6 +118,7 @@ typedef struct pagella_info {
     uint32_t height;
     uint32_t bits; /* of a sample, or of an index into a table of colours: 1, 2, 4, 8 or 16 */
     bool has_alpha; /* or a colour that stands for nothing */
+    bool is_grey; /* so that layouts of grey can hold it */
     bool has_colours; /* the file says that its colours are not sRGB: see pagella_read_extras */
 } pagella_info;
 
@@ -116,9 +126,10 @@ typedef struct pagella_info {
 pagella_status pagella_read_info(const uint8_t *file, size_t size, pagella_info *info);
 
 /*
- * Reads a picture into the caller's memory, with the size that pagella_read_info gives. Grey and indexed pictures
- * become red, green and blue. Alpha is left out of layouts without it. A file of 16 bits needs the layout that has as
- * many. The pixels are exact, or undefined when reading fails.
+ * Reads a picture into the caller's memory, with the size that pagella_read_info gives. Alpha is left out of layouts
+ * without it. Grey and indexed pictures fit all layouts of colours, and fewer bits than 16 are spread over them. A file
+ * of 16 bits in a layout of 8, or one with colours in a layout of grey, is PAGELLA_UNSUPPORTED. The pixels are exact, or
+ * undefined when reading fails.
  */
 pagella_status pagella_read(const uint8_t *file, size_t size, const pagella_options *options, pagella_layout layout,
                             uint8_t *pixels, size_t stride);

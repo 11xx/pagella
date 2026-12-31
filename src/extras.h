@@ -3,8 +3,8 @@
 
 #include "pagella.h"
 
-/* Whether a file may say all this. Null says nothing. */
-bool pag_extras_are_sound(const pagella_extras *extras);
+/* Whether a file may say all this, with a profile for grey or for colours. Null says nothing. */
+bool pag_extras_are_sound(const pagella_extras *extras, bool is_grey);
 
 /* Room that their chunks may need, or 0 when there are none or they are longer than the format allows. */
 size_t pag_extras_bound(const pagella_extras *extras);

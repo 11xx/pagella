@@ -13,6 +13,7 @@
 enum {
     MOST_COLOURS = 256,
     SMALL_STEP = 12, /* up to this, a sample differs little from the one before */
+    SMALL_DEEP_STEP = 12 * 257, /* and one of 16 bits */
     SAMPLED = 32, /* of so many bytes, eight are looked at to choose a filter */
 };
 
@@ -142,12 +143,11 @@ static void use_colours(pag_plan *l) {
     }
 }
 
-void pag_plan_avoid_grey(pag_plan *l) {
-    if (l->kind == PAG_GREY) {
-        l->kind = PAG_INDEXED;
-        for (uint32_t i = 0; i < l->colour_count; ++i) { /* grey is the same in all layouts */
-            l->place[find_place(l, l->colours[i])] = (uint16_t)(1U + i);
-        }
+/* Makes a grey picture an indexed one, whose colours are red, green and blue. */
+static void avoid_grey(pag_plan *l) {
+    l->kind = PAG_INDEXED;
+    for (uint32_t i = 0; i < l->colour_count; ++i) { /* grey is the same in all layouts */
+        l->place[find_place(l, l->colours[i])] = (uint16_t)(1U + i);
     }
 }
 
@@ -166,10 +166,35 @@ static bool has_solid_alpha(const pag_plan *l, const uint8_t *pixels, size_t str
 }
 
 void pag_plan_begin(pag_plan *l, pagella_layout layout, uint32_t width) {
-    *l = (pag_plan){.layout = layout, .width = width, .has_few_colours = true, .is_opaque = true};
+    *l = (pag_plan){
+        .layout = pag_is_deep(layout) ? PAGELLA_RGBA : layout,
+        .is_deep = pag_is_deep(layout),
+        .shape = pag_shape_of(layout),
+        .facts = {.is_narrow = true, .is_opaque = true, .is_grey = true},
+        .width = width,
+        .has_few_colours = true,
+        .is_opaque = true,
+    };
 }
 
-void pag_plan_look(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows) {
+static void look_deep(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room) {
+    pag_deep_look(&l->shape, pixels, stride, l->width, rows, &l->facts);
+    l->has_few_colours = l->has_few_colours && l->facts.is_narrow;
+    const size_t size = (size_t)l->width * pag_shape_bytes(&l->shape);
+    for (uint32_t y = 0; l->has_few_colours && y < rows; ++y) {
+        const uint8_t *row = pixels + y * stride;
+        if (y == 0U || memcmp(row, row - stride, size) != 0) {
+            pag_deep_narrow(&l->shape, row, l->width, room);
+            l->has_few_colours = list_colours(l, room, 0, 1) == 1U;
+        }
+    }
+}
+
+void pag_plan_look(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room) {
+    if (l->is_deep) {
+        look_deep(l, pixels, stride, rows, room);
+        return;
+    }
     uint32_t done = 0;
     if (l->has_few_colours) {
         done = list_colours(l, pixels, stride, rows);
@@ -183,16 +208,24 @@ void pag_plan_look(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t r
     }
 }
 
-void pag_plan_end(pag_plan *l) {
+void pag_plan_end(pag_plan *l, pag_profile profile) {
+    l->has_few_colours = l->has_few_colours && profile != PAG_GREY_PROFILE;
     if (l->has_few_colours) {
         use_colours(l);
+        if (l->kind == PAG_GREY && profile == PAG_RGB_PROFILE) {
+            avoid_grey(l);
+        }
         l->row_bytes = (size_t)(((uint64_t)l->width * l->bits + 7U) / 8U);
         l->step = 1;
         return;
     }
-    l->kind = l->is_opaque ? PAG_RGB : PAG_RGBA;
-    l->bits = 8;
-    l->step = pag_samples(l->kind);
+    const bool is_opaque = l->is_deep ? l->facts.is_opaque : l->is_opaque;
+    l->kind = is_opaque ? PAG_RGB : PAG_RGBA;
+    if (l->is_deep && l->facts.is_grey && profile != PAG_RGB_PROFILE) {
+        l->kind = is_opaque ? PAG_GREY : PAG_GREY_ALPHA;
+    }
+    l->bits = (l->is_deep && !l->facts.is_narrow) ? 16U : 8U;
+    l->step = pag_samples(l->kind) * l->bits / 8U;
     l->row_bytes = (size_t)l->width * l->step;
 }
 
@@ -384,9 +417,24 @@ static inline __attribute__((always_inline)) bool is_soft(const uint8_t *restric
     return small * 2U > changed && small * 64U > size;
 }
 
-/* The filter that leaves the smallest numbers in a part of the row. */
+/* The same for samples of two bytes, whose lower ones hardly ever equal a neighbour. */
+static inline __attribute__((always_inline)) bool
+is_deep_soft(const uint8_t *restrict row, const uint8_t *restrict above, size_t size, size_t step) {
+    uint32_t changed = 0;
+    uint32_t small = 0;
+    for (size_t i = step; i + 1U < size; i += 2U) {
+        const uint32_t v = pag_pair(row + i);
+        const uint32_t left = pag_pair(row + i - step);
+        const uint32_t differs = (v != left) & (v != pag_pair(above + i));
+        changed += differs;
+        small += differs & (v - left + SMALL_DEEP_STEP <= 2U * SMALL_DEEP_STEP);
+    }
+    return small * 2U > changed && small * 64U > size;
+}
+
+/* The filter that leaves the smallest numbers in a part of the row. Of two bytes the upper one tells more. */
 static inline __attribute__((always_inline)) pag_filter pick(const uint8_t *row, const uint8_t *above, size_t size,
-                                                             size_t step) {
+                                                             size_t step, bool is_deep) {
     uint32_t cost[PAG_FILTERS] = {0};
     for (size_t i = step; i + 16U <= size;) {
         wide16 sum[PAG_FILTERS] = {{0}};
@@ -401,7 +449,7 @@ static inline __attribute__((always_inline)) pag_filter pick(const uint8_t *row,
         for (int f = PAG_SUB; f < PAG_FILTERS; ++f) {
             for (int k = 0; k < 16; ++k) {
                 const int value = sum[f][k];
-                cost[f] += (uint32_t)value;
+                cost[f] += (uint32_t)value * ((is_deep && k % 2 == 0) ? 8U : 1U);
             }
         }
     }
@@ -454,16 +502,16 @@ static inline __attribute__((always_inline)) void filter_rows(const pag_plan *l,
     const size_t size = l->row_bytes;
     const size_t line = size + 1U;
     const size_t step = l->step;
+    const bool is_deep = l->bits == 16U;
     pag_filter last = PAG_NONE;
+    memset(room, 0, size); /* is above the first row, whose filter does not look up */
     for (uint32_t y = 0; y < count; ++y) {
         uint8_t *row = lines + y * line + 1U;
+        const uint8_t *above = (y == 0U) ? room : row - line;
         pag_filter filter = PAG_NONE;
-        if (y == 0U) { /* no filter that looks up */
-            memset(room, 0, size);
-            filter = is_soft(row, room, size, step) ? PAG_SUB : PAG_NONE;
-        } else if (is_soft(row, row - line, size, step)) {
-            filter = pick(row, row - line, size, step);
-        } else if (last != PAG_NONE && memcmp(row, row - line, size) == 0) {
+        if (is_deep ? is_deep_soft(row, above, size, step) : is_soft(row, above, size, step)) {
+            filter = (y == 0U) ? PAG_SUB : pick(row, above, size, step, is_deep);
+        } else if (last != PAG_NONE && memcmp(row, above, size) == 0) {
             /* It repeats the one above only while that has no filter. Otherwise it becomes zeros. */
             filter = PAG_UP;
         }
@@ -487,19 +535,36 @@ static PAG_AVX2 void filter_rows_avx2(const pag_plan *l, uint32_t count, uint8_t
 }
 #endif
 
+static void fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
+    if (l->is_deep && !l->has_few_colours) {
+        pag_deep_pack(&l->shape, from, l->width, l->kind, l->bits, to);
+        return;
+    }
+    if (l->is_deep) {
+        uint8_t *rgba = room + l->width + PAG_ROWS_BEHIND;
+        pag_deep_narrow(&l->shape, from, l->width, rgba);
+        from = rgba;
+    }
+    if (l->has_few_colours) {
+        index_row(l, from, to, room);
+    } else {
+        pack_row(l, from, to);
+    }
+}
+
+size_t pag_rows_room(const pag_plan *l) {
+    const size_t row = (l->row_bytes > l->width) ? l->row_bytes : l->width;
+    return row + PAG_ROWS_BEHIND + ((l->is_deep && l->has_few_colours) ? (size_t)l->width * 4U + PAG_ROWS_BEHIND : 0U);
+}
+
 void pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
                      uint8_t *room) {
     for (uint32_t i = 0; i < count; ++i) {
-        const uint8_t *from = pixels + i * stride;
         uint8_t *to = lines + i * (l->row_bytes + 1U);
         to[0] = PAG_NONE;
-        if (l->has_few_colours) {
-            index_row(l, from, to + 1, room);
-        } else {
-            pack_row(l, from, to + 1);
-        }
+        fill_row(l, pixels + i * stride, to + 1, room);
     }
-    if (l->has_few_colours) {
+    if (l->has_few_colours && !(l->is_deep && l->kind == PAG_GREY)) {
         return;
     }
 #if PAG_X86

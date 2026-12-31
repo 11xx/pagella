@@ -68,7 +68,7 @@ static bool are_numbers_sound(const pagella_extras *e) {
            (!has_cicp(e) || (e->primaries != 0U && e->transfer != 0U));
 }
 
-bool pag_extras_are_sound(const pagella_extras *e) {
+bool pag_extras_are_sound(const pagella_extras *e, bool is_grey) {
     if (e == NULL) {
         return true;
     }
@@ -77,7 +77,7 @@ bool pag_extras_are_sound(const pagella_extras *e) {
         return false;
     }
     return are_numbers_sound(e) && (!has_screen(e) || has_cicp(e)) &&
-           (e->icc_size == 0U || is_profile(e->icc, e->icc_size, "RGB ")) &&
+           (e->icc_size == 0U || is_profile(e->icc, e->icc_size, is_grey ? "GRAY" : "RGB ")) &&
            (e->exif_size == 0U || is_exif(e->exif, e->exif_size)) &&
            (e->xmp_size == 0U || memchr(e->xmp, 0, e->xmp_size) == NULL);
 }

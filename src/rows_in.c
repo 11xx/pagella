@@ -11,15 +11,17 @@ static uint32_t order(const pag_form *f, const uint8_t rgba[4]) {
 }
 
 bool pag_form_make(pag_form *f, const pag_head *h, pagella_layout layout) {
-    const bool is_wide = layout == PAGELLA_RGBA16;
-    if (h->bits == 16U && !is_wide) {
+    *f = (pag_form){.head = h, .shape = pag_shape_of(layout), .is_deep = pag_is_deep(layout)};
+    f->to_bytes = pag_shape_bytes(&f->shape);
+    if (h->bits > (uint32_t)f->shape.bits || (pag_shape_is_grey(&f->shape) && !pag_is_grey(h))) {
         return false;
     }
-    *f = (pag_form){.head = h};
-    f->to_bytes = is_wide ? 8U : (layout == PAGELLA_RGB || layout == PAGELLA_BGR) ? 3U : 4U;
+    if (f->is_deep) {
+        return true;
+    }
     f->is_blue_first = layout == PAGELLA_BGRA || layout == PAGELLA_BGRX || layout == PAGELLA_BGR;
     f->is_opaque = layout == PAGELLA_RGB || layout == PAGELLA_BGR || layout == PAGELLA_RGBX || layout == PAGELLA_BGRX;
-    if (h->bits == 8U && !is_wide && (h->kind == PAG_RGBA || (h->kind == PAG_RGB && (!h->has_key || f->is_opaque)))) {
+    if (h->bits == 8U && (h->kind == PAG_RGBA || (h->kind == PAG_RGB && (!h->has_key || f->is_opaque)))) {
         f->move = (pag_move){
             .width = h->width,
             .from_bytes = (h->kind == PAG_RGB) ? 3U : 4U,
@@ -64,57 +66,29 @@ static void place_mapped(const pag_form *f, const uint8_t *row, uint32_t width, 
     }
 }
 
-/* Sample i of a row, with 8 or 16 bits. */
-static uint32_t sample(const uint8_t *row, uint64_t i, uint32_t bits) {
-    return (bits == 16U) ? (uint32_t)row[2U * i] << 8U | row[2U * i + 1U] : row[i];
-}
-
 static void place_samples(const pag_form *f, const uint8_t *row, uint32_t width, uint8_t *to) {
     const pag_head *h = f->head;
     const uint32_t samples = pag_samples(h->kind);
-    const bool is_grey = h->kind == PAG_GREY || h->kind == PAG_GREY_ALPHA;
-    const uint32_t most = (h->bits == 16U) ? 65535U : 255U;
+    const bool is_grey = h->kind == PAG_GREY_ALPHA;
     for (uint32_t x = 0; x < width; ++x) {
-        uint32_t v[4];
-        for (uint32_t k = 0; k < 3U; ++k) {
-            v[k] = sample(row, (uint64_t)x * samples + (is_grey ? 0U : k), h->bits);
+        const uint8_t *p = row + (size_t)x * samples;
+        uint8_t rgba[4] = {p[0], p[is_grey ? 0 : 1], p[is_grey ? 0 : 2], 255};
+        if (samples % 2U == 0U) {
+            rgba[3] = p[samples - 1U];
+        } else if (h->has_key && p[0] == h->key[0] && p[1] == h->key[1] && p[2] == h->key[2]) {
+            rgba[3] = 0;
         }
-        v[3] = (samples % 2U == 0U) ? sample(row, (uint64_t)x * samples + samples - 1U, h->bits) : most;
-        if (h->has_key && v[0] == h->key[0] && (is_grey || (v[1] == h->key[1] && v[2] == h->key[2]))) {
-            v[3] = 0;
-        }
-        if (f->to_bytes == 8U) {
-            uint16_t wide[4];
-            for (uint32_t k = 0; k < 4U; ++k) {
-                wide[k] = (uint16_t)((h->bits == 16U) ? v[k] : v[k] * 257U);
-            }
-            memcpy(to + (size_t)x * 8U, wide, 8);
-        } else {
-            const uint8_t rgba[4] = {(uint8_t)v[0], (uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3]};
-            const uint32_t pixel = order(f, rgba);
-            memcpy(to + (size_t)x * f->to_bytes, &pixel, f->to_bytes);
-        }
+        const uint32_t pixel = order(f, rgba);
+        memcpy(to + (size_t)x * f->to_bytes, &pixel, f->to_bytes);
     }
 }
 
 void pag_row_place(const pag_form *f, const uint8_t *row, uint32_t width, uint8_t *pixels) {
-    if (f->head->bits > 8U || pag_samples(f->head->kind) != 1U) {
+    if (f->is_deep) {
+        pag_deep_place(&f->shape, f->head, row, width, pixels);
+    } else if (pag_samples(f->head->kind) != 1U) {
         place_samples(f, row, width, pixels);
-        return;
-    }
-    if (f->to_bytes != 8U) {
+    } else {
         place_mapped(f, row, width, pixels);
-        return;
-    }
-    /* Into the front half first, then wider from the end. */
-    pag_form narrow = *f;
-    narrow.to_bytes = 4;
-    place_mapped(&narrow, row, width, pixels);
-    for (uint32_t x = width; x-- > 0U;) {
-        uint16_t wide[4];
-        for (uint32_t k = 0; k < 4U; ++k) {
-            wide[k] = (uint16_t)(pixels[(size_t)x * 4U + k] * 257U);
-        }
-        memcpy(pixels + (size_t)x * 8U, wide, 8);
     }
 }

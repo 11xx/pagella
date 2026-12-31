@@ -64,8 +64,32 @@ static void run_out_of_extras(void) {
     }
 }
 
+static void run_out_of_deep_pictures(void) {
+    static uint16_t pixels[300 * 200];
+    for (uint32_t i = 0; i < 300U * 200U; ++i) {
+        pixels[i] = (uint16_t)(i * 7U);
+    }
+    const uint8_t *bytes = (const uint8_t *)pixels;
+    const pagella_picture picture = {
+        .pixels = bytes, .stride = 600, .width = 300, .height = 200, .layout = PAGELLA_GREY16};
+    for (int n = 0, is_over = 0; is_over == 0; ++n) {
+        uint8_t *file = NULL;
+        uint8_t *back = NULL;
+        size_t size = 0;
+        atomic_store(&left, n);
+        pagella_status status = pagella_write(&picture, NULL, &file, &size);
+        status = file != NULL ? pagella_read_new(file, size, NULL, PAGELLA_GREY16, &back, NULL) : status;
+        is_over = atomic_load(&left) >= 0;
+        atomic_store(&left, -1);
+        CHECK(status == PAGELLA_OK ? memcmp(back, bytes, sizeof pixels) == 0 : status == PAGELLA_NO_MEMORY);
+        pagella_free(back);
+        pagella_free(file);
+    }
+}
+
 int main(void) {
     run_out_of_extras();
+    run_out_of_deep_pictures();
     uint8_t *p = __real_malloc(WIDTH * HEIGHT * 3);
     CHECK(p != NULL);
     for (int kind = 0; kind < 3; ++kind) {
