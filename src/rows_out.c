@@ -26,6 +26,8 @@ enum {
     SEEN_BITS = 12,
     RUN_PRICE = 4 * 16, /* sixteenths of a bit */
     SEEN_PRICE = 6 * 16,
+    SEEN_BYTE_PRICE = 24, /* where a pixel has no more than two */
+    FEW_BYTES = 4, /* those of a pair are at least so many */
     SAMPLED = 32, /* of so many bytes, eight are looked at to choose a filter */
 };
 
@@ -584,7 +586,8 @@ typedef struct sight {
 /* Looks at pixels of a row from x to end, in bytes. A run of a neighbour or of pairs costs something where it begins. */
 static inline __attribute__((always_inline)) void look_at(sight *s, const uint8_t *row, size_t line, bool is_first,
                                                           size_t x, size_t end, uint32_t step) {
-    const uint32_t pair = (2U * step < 8U) ? 2U * step : 8U;
+    const uint32_t pair = (2U * step < FEW_BYTES) ? FEW_BYTES : (2U * step < 8U) ? 2U * step : 8U;
+    const uint32_t seen_price = (step <= 2U) ? step * SEEN_BYTE_PRICE : SEEN_PRICE;
     uint64_t before = load_bytes(row + x - step, step);
     enum { NO_RUN, LEFT, ABOVE, SEEN } run = NO_RUN;
     for (; x < end; x += step) {
@@ -604,7 +607,7 @@ static inline __attribute__((always_inline)) void look_at(sight *s, const uint8_
                 s->freq[row[x + k]] += 1U;
                 s->total += 1U;
             }
-            s->bits += (run == SEEN) ? SEEN_PRICE : 0U;
+            s->bits += (run == SEEN) ? seen_price : 0U;
         }
         s->bits += (run != NO_RUN && run != was) ? RUN_PRICE : 0U;
         before = here;
@@ -618,7 +621,9 @@ static inline __attribute__((always_inline)) void look_at(sight *s, const uint8_
 static inline __attribute__((always_inline)) uint64_t estimate(const uint8_t *lines, uint32_t count, size_t line,
                                                                uint32_t step) {
     sight s = {0};
-    const size_t pixels = (line - 1U) / step - 1U; /* but for the last one, which has no pair */
+    const size_t behind = (step == 1U) ? FEW_BYTES - 1U : 1U; /* of a pair, so that the last pixels have none */
+    const size_t all = (line - 1U) / step;
+    const size_t pixels = (all > behind) ? all - behind : 0U;
     const size_t parts = 1U + count * line / LOOKED_BYTES;
     for (uint32_t y = 0; y < count; ++y) {
         const size_t part = y / PART_ROWS % parts;
@@ -795,7 +800,6 @@ static inline __attribute__((always_inline)) bool filter_rows(const pag_plan *l,
         return true;
     }
     const size_t line = l->row_bytes + 1U;
-    /* Indices are always close to each other when there are few. */
     const bool is_sure = soft >= SURELY_SOFT && l->step > 1U;
     const uint64_t plain = is_sure ? 0U : estimate(lines, count, line, l->step);
     filter_all(l, count, lines, room);
@@ -844,7 +848,7 @@ static bool fill_rows(const pag_plan *l, const uint8_t *pixels, size_t stride, u
 bool pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
                      uint8_t *room) {
     const bool is_fine = fill_rows(l, pixels, stride, count, lines, room);
-    if (l->bits < 8U) { /* nothing is small where several pixels share a byte */
+    if (l->bits < 8U || l->kind == PAG_INDEXED) { /* what is near in a list of colours says nothing */
         return is_fine;
     }
 #if PAG_X86

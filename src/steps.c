@@ -27,7 +27,7 @@ enum {
     SPARE_STEPS = STRETCH / 3 + MOST_COPY / 255 + 2, /* most that a stretch and a copy behind it can take */
     CANDIDATES = 3 + WAYS,
     COPIED = 4, /* bits for each byte that a taken copy is thought to save */
-    WORTH = 24, /* a search has to save one part in so many, */
+    WORTH = 12, /* a search has to save one part in so many, */
     MOST_VAIN = 15, /* or up to so many stretches are passed without one */
 
     /* Prices are sixteenths of a bit. */
