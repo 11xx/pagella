@@ -169,7 +169,7 @@ static bool place_rows(const job *j, rows_room *room, const grid *g, const uint8
 typedef struct flow {
     pag_feed feed;
     uint8_t *bytes;
-    size_t room; /* PAG_BEHIND more can be written */
+    size_t room; /* twice PAG_BEHIND more can be written: once by the rows, and once by what follows them */
     size_t at, used;
     uint32_t adler;
     pag_inflate z; /* last, since it ends with tables that need no beginning */
@@ -292,7 +292,7 @@ static needs needs_of(const job *j, const stretch *s) {
     const uint64_t wanted = stretch_bytes(&j->head, s);
     const uint64_t input = j->is_stream ? 0U : ((s->end < j->size) ? s->end : j->size) - s->at;
     needs n = {
-        .rows = ((wanted < usual) ? wanted : usual) + PAG_BEHIND,
+        .rows = ((wanted < usual) ? wanted : usual) + 2U * PAG_BEHIND,
         .restoring = rows_room_size(&j->head),
         .input = (input < PAG_FEED_ROOM) ? input : PAG_FEED_ROOM,
     };
@@ -309,7 +309,7 @@ static bool read_stretch(job *j, stretch *s, uint8_t *memory, bool is_last) {
     flow *f = (flow *)(void *)memory;
     memset(f, 0, offsetof(flow, z) + offsetof(pag_inflate, literals));
     f->bytes = memory + sizeof *f;
-    f->room = (size_t)n.rows - PAG_BEHIND;
+    f->room = (size_t)n.rows - 2U * PAG_BEHIND;
     f->adler = 1;
     rows_room room = rows_room_at(&j->head, f->bytes + n.rows);
     f->feed = (pag_feed){.file = j->file, .size = j->size, .next = s->at, .end = s->end, .room = (size_t)n.input};
