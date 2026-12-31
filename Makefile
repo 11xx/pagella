@@ -67,8 +67,10 @@ EXTRAS_COUNT ?= 1000
 DEEP_COUNT ?= 1000
 ROWS_COUNT ?= 60
 MOVING_COUNT ?= 300
+LEFTOVERS_COUNT ?= 600
 # The linker of macOS cannot put itself between a program and malloc.
-TESTS = kinds random damage calls extras deep rows moving $(if $(filter Darwin,$(shell uname)),,no_memory)
+TESTS = kinds random damage calls extras deep rows moving leftovers \
+    $(if $(filter Darwin,$(shell uname)),,no_memory)
 test: $(TESTS:%=$(OUT)/%.txt)
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
@@ -77,6 +79,7 @@ $(OUT)/extras.txt: RUN = $(FIRST) $(EXTRAS_COUNT)
 $(OUT)/deep.txt: RUN = $(FIRST) $(DEEP_COUNT)
 $(OUT)/rows.txt: RUN = $(FIRST) $(ROWS_COUNT)
 $(OUT)/moving.txt: RUN = $(FIRST) $(MOVING_COUNT)
+$(OUT)/leftovers.txt: RUN = $(FIRST) $(LEFTOVERS_COUNT)
 $(OUT)/%.txt: $(OUT)/tests/% always
 	@$(RUNNER) $< $(RUN) > $@.part || { cat $@.part; exit 1; }
 	@mv $@.part $@

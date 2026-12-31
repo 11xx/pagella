@@ -4,8 +4,9 @@
 
 1. **Colours.** A picture of up to 256 colours is written by index, or as grey when it is grey. An alpha that is 255 everywhere is left out. For pictures of 16 bits a first look finds out whether 8 are enough, since many programs only repeat the upper byte. (`rows_out.c`, `layout.c`)
 2. **Filters.** Rows of text and windows stay as they are, because exact pixels repeat. Rows of photographs and slopes, in which most bytes differ a little from their neighbours, get the filter that leaves the smallest numbers in a sample of the row. With 16 bits the upper bytes count eight times as much, because the lower ones are mostly noise. (`rows_out.c`)
-3. **Marks.** One bit for each byte says whether it equals the pixel before, another whether it equals the row above. Long repeats are then found by counting bits. (`deflate.c`)
-4. **Copies.** Other repeats are looked for from byte to byte, among the last two places that begin with the same bytes. When nothing is found for a while, only the marks are asked until something repeats again. In filtered rows that happens early, since copies seldom pay there. (`deflate.c`)
+3. **Copies.** Where a pixel begins, five places are asked whether the same bytes follow there: the pixel before, the row above, the last place of the same pixel, and the last two of the same pair of pixels. A copy of 12 bytes or more is taken at once. (`steps.c`)
+4. **Prices.** Between those long copies, the cheapest way through up to 1 KiB is found, step by step from the front: each byte is reached by a literal or by one of the short copies that end there, whichever makes the way shorter. What literals, lengths and distances cost is estimated from those that were written before, so that one pass is enough. Where copies save hardly anything, as in most photographs, only one stretch of sixteen is searched. (`steps.c`)
+5. **Codes.** After 20,000 symbols a new block begins, with codes that fit it. Small pictures use the codes that every reader knows when describing better ones would take more. (`deflate.c`)
 
 The filtered rows are cut into pieces of 256 KiB. Each is coded by itself, on any thread, and refers to nothing before it. That makes files 0.6% larger. The pieces are the same for any number of threads, and so is the file.
 

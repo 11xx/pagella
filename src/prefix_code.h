@@ -2,6 +2,7 @@
 #define PAG_PREFIX_CODE_H
 
 #include <stdint.h>
+#include <string.h>
 
 /* Prefix codes of limited length, as deflate and JPEG XL number them. */
 enum {
@@ -12,6 +13,17 @@ typedef struct pag_prefix_code {
     uint16_t bits; /* the first one lowest */
     uint16_t len;
 } pag_prefix_code;
+
+/*
+ * About 16 times the binary logarithm of a number below 1 << 24, and some constant: the exponent of the floating point
+ * number and the four bits behind it. All numbers are exact, so that every processor gives the same.
+ */
+static inline int32_t pag_logarithm(uint32_t v) {
+    const float exact = (float)(int32_t)v;
+    int32_t bits;
+    memcpy(&bits, &exact, sizeof bits);
+    return bits >> 19;
+}
 
 /* Memory that the caller lends for building a code: this many entries for each symbol. */
 typedef struct pag_prefix_scratch {

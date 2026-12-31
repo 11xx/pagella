@@ -5,6 +5,7 @@ The version follows the [PVP](https://pvp.haskell.org/): in `0.1.0` the first tw
 ## Unreleased
 
 - Writes pictures of 8 and 16 bits a channel, in colour or grey, with or without alpha and with red or blue first, as PNG with one default setting, on many threads. The file does not depend on how many.
+- Weighs what every copy costs against the bytes that it replaces, in one pass. Screens take a tenth less than with libpng at its usual level.
 - Leaves out what the pixels do not need: an alpha that is full everywhere, colours where all is grey, and the lower 8 of 16 bits when they repeat the upper ones.
 - Writes a picture whose rows come from a function to a sink, and gives the rows of a file to one, in the same memory however long the page is.
 - Writes animations picture by picture and finds what changed in each. Plays those of all programs, as full pictures with their times.
