@@ -70,3 +70,17 @@ The player draws on a canvas of its own with 8 or 16 bits a channel and gives th
 - lets each request for memory fail in turn.
 
 All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read in pieces are the same as in order.
+
+The checks on GitHub run all this with gcc and clang on x86-64 and ARM, and the tests without sanitizers on 32-bit x86 and macOS. The sums that the random test prints have to be the same on all of them. Once a day the fuzzer goes on from what it found before.
+
+`make CC=aarch64-linux-gnu-gcc RUNNER=qemu-aarch64 test` runs the tests for another processor under an emulator. They also pass on s390x, where the highest byte of a number comes first, on ARMv7, with musl, and on Windows with MinGW.
+
+## The tool
+
+`pagella picture.png` (`tools/`) is a program of its own that uses the library like any other. It takes the pixels out of a file, lets the library write them, and puts the other chunks of the old file around the new pixels, byte by byte.
+
+- Chunks about colours come first and are always kept. If a profile would not fit the new pixels, because greys were written as colours or the other way round, the file is left alone.
+- Notes are kept, and so are unknown chunks whose names say that they may be copied. `sBIT` and `bKGD` are kept if the samples are written as before. All others are dropped and named.
+- The new file is read and compared with the old pixels. It is written beside its place, read back from there, and renamed.
+
+`make check-tool` gives it files of all kinds, damaged ones, odd names and folders that it may not write to.

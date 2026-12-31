@@ -5,6 +5,7 @@ Public-domain C11 library that writes and reads PNG, with no dependencies beyond
 ## Rules that are easy to miss
 
 - `make -j8 check` is the gate. It needs libpng and a C++ compiler, the library does not.
+- `make check-tool` checks the command line tool, `make check-install` the installation. The library must not need `tools/`.
 - A file must not depend on the number of threads, the processor or the compiler.
 - Whatever the chunk `piEC` says, reading in pieces has to give what reading in order gives.
 - Copy no code from other codecs. Rivals are fetched for benchmarks and never stored here.
