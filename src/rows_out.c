@@ -139,6 +139,16 @@ static bool is_grey(const pag_plan *l) {
     return true;
 }
 
+/* Whether all colours are among those that grey with so few bits has. */
+static bool is_even_grey(const pag_plan *l) {
+    const uint32_t gap = 255U / ((1U << l->bits) - 1U);
+    bool is_even = is_grey(l);
+    for (uint32_t i = 0; i < l->colour_count; ++i) {
+        is_even = is_even && (l->colours[i] & 255U) % gap == 0U;
+    }
+    return is_even;
+}
+
 static void use_colours(pag_plan *l) {
     const bool is_swapped = has_blue_first(l->layout);
     for (uint32_t i = 0; i < l->colour_count; ++i) {
@@ -147,11 +157,12 @@ static void use_colours(pag_plan *l) {
     qsort(l->colours, l->colour_count, sizeof *l->colours, by_alpha);
     const uint32_t count = l->colour_count;
     l->bits = (count <= 2U) ? 1U : (count <= 4U) ? 2U : (count <= 16U) ? 4U : 8U;
-    l->kind = (l->bits == 8U && is_grey(l)) ? PAG_GREY : PAG_INDEXED;
+    l->kind = is_even_grey(l) ? PAG_GREY : PAG_INDEXED;
+    const uint32_t gap = 255U / ((1U << l->bits) - 1U);
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t c = l->colours[i];
         const uint32_t h = find_place(l, is_swapped ? swap_ends(c) : c);
-        l->place[h] = (uint16_t)(1U + ((l->kind == PAG_GREY) ? c & 255U : i));
+        l->place[h] = (uint16_t)(1U + ((l->kind == PAG_GREY) ? (c & 255U) / gap : i));
     }
 }
 
@@ -175,6 +186,50 @@ static bool has_solid_alpha(const pag_plan *l, const uint8_t *pixels, size_t str
         }
     }
     return true;
+}
+
+static bool is_grey_with_alpha(const uint8_t *pixels, size_t stride, uint32_t width, uint32_t rows) {
+    uint32_t differs = 0;
+    for (uint32_t y = 0; y < rows && differs == 0U; ++y) {
+        const uint8_t *row = pixels + y * stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t v = load_pixel(row + (size_t)x * 4U, 4, 0);
+            differs |= (v ^ v >> 8U) & 0xFFFFU;
+        }
+    }
+    return differs == 0U;
+}
+
+/* The first pixel that is not full. There has to be one. */
+static uint32_t find_clear(const uint8_t *pixels, size_t stride, uint32_t width) {
+    for (uint32_t x = 0;; x = (x + 1U == width) ? 0U : x + 1U, pixels += (x == 0U) ? stride : 0U) {
+        const uint32_t v = load_pixel(pixels + (size_t)x * 4U, 4, 0);
+        if (v >> 24U != 255U) {
+            return v;
+        }
+    }
+}
+
+/* Whether one colour is clear in all of its pixels, and all others are full. */
+static bool has_one_clear(const uint8_t *pixels, size_t stride, uint32_t width, uint32_t rows, uint32_t clear) {
+    const uint32_t full = clear | 0xFF000000U;
+    uint32_t bad = clear >> 24U;
+    for (uint32_t y = 0; y < rows && bad == 0U; ++y) {
+        const uint8_t *row = pixels + y * stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t v = load_pixel(row + (size_t)x * 4U, 4, 0);
+            bad |= (uint32_t)(v != clear) & ((uint32_t)(v < 0xFF000000U) | (uint32_t)(v == full));
+        }
+    }
+    return bad == 0U;
+}
+
+/* How a picture with alpha and many colours does with fewer samples, if it is looked at as a whole. */
+static void look_for_less(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows) {
+    l->is_grey = is_grey_with_alpha(pixels, stride, l->width, rows);
+    const uint32_t clear = find_clear(pixels, stride, l->width);
+    l->has_key = !l->is_grey && has_one_clear(pixels, stride, l->width, rows, clear);
+    l->key_colour = has_blue_first(l->layout) ? swap_ends(clear) : clear;
 }
 
 void pag_plan_begin(pag_plan *l, pagella_layout layout, uint32_t width) {
@@ -229,27 +284,63 @@ void pag_plan_look(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t r
     if (!l->has_few_colours && l->is_opaque && may_have_alpha(l)) {
         l->is_opaque = has_solid_alpha(l, pixels + done * stride, stride, rows - done);
     }
+    if (l->is_looked_at || l->has_few_colours || l->is_opaque) {
+        l->is_grey = false;
+        l->has_key = false;
+    } else {
+        look_for_less(l, pixels, stride, rows);
+    }
+    l->is_looked_at = true;
 }
 
-void pag_plan_end(pag_plan *l, pag_profile profile) {
-    l->has_few_colours = l->has_few_colours && profile != PAG_GREY_PROFILE;
-    if (l->has_few_colours) {
-        use_colours(l);
-        if (l->kind == PAG_GREY && profile == PAG_RGB_PROFILE) {
-            avoid_grey(l);
-        }
-        l->row_bytes = (size_t)(((uint64_t)l->width * l->bits + 7U) / 8U);
-        l->step = 1;
-        return;
-    }
+/* The kind of a picture that has no list of colours. */
+static void choose_samples(pag_plan *l, pag_profile profile) {
     const bool is_opaque = l->is_deep ? l->facts.is_opaque : l->is_opaque;
-    l->kind = is_opaque ? PAG_RGB : PAG_RGBA;
-    if (l->is_deep && l->facts.is_grey && profile != PAG_RGB_PROFILE) {
+    const bool is_grey_picture = l->is_deep ? l->facts.is_grey : l->is_grey;
+    l->kind = (is_opaque || l->has_key) ? PAG_RGB : PAG_RGBA;
+    if (is_grey_picture && profile != PAG_RGB_PROFILE) {
         l->kind = is_opaque ? PAG_GREY : PAG_GREY_ALPHA;
     }
     l->bits = (l->is_deep && !l->facts.is_narrow) ? 16U : 8U;
     l->step = pag_samples(l->kind) * l->bits / 8U;
     l->row_bytes = (size_t)l->width * l->step;
+}
+
+void pag_plan_end(pag_plan *l, pag_profile profile) {
+    l->has_few_colours = l->has_few_colours && profile != PAG_GREY_PROFILE;
+    if (!l->has_few_colours) {
+        choose_samples(l, profile);
+        return;
+    }
+    use_colours(l);
+    if (l->kind == PAG_GREY && profile == PAG_RGB_PROFILE) {
+        avoid_grey(l);
+    }
+    l->row_bytes = (size_t)(((uint64_t)l->width * l->bits + 7U) / 8U);
+    l->step = 1;
+}
+
+size_t pag_plan_list_bytes(const pag_plan *l) {
+    size_t clear = 0;
+    for (uint32_t i = 0; i < l->colour_count; ++i) {
+        clear += (l->colours[i] >> 24U != 255U) ? 1U : 0U;
+    }
+    return (l->kind == PAG_INDEXED) ? 3U * (size_t)l->colour_count + clear : 0U;
+}
+
+/* The list now has red first, and the colours with alpha stand in front. */
+void pag_plan_drop_list(pag_plan *l, pag_profile profile) {
+    uint8_t listed[4 * MOST_COLOURS];
+    for (uint32_t i = 0; i < l->colour_count; ++i) {
+        const uint32_t bytes = pag_little32(l->colours[i]);
+        memcpy(listed + (size_t)i * 4U, &bytes, 4);
+    }
+    l->is_opaque = l->colours[0] >> 24U == 255U;
+    l->is_grey = is_grey_with_alpha(listed, 0, l->colour_count, 1);
+    l->has_key = !l->is_opaque && !l->is_grey && has_one_clear(listed, 0, l->colour_count, 1, l->colours[0]);
+    l->key_colour = l->colours[0];
+    l->has_few_colours = false;
+    choose_samples(l, profile);
 }
 
 bool pag_plan_add_colour(pag_plan *l, uint32_t colour) {
@@ -269,6 +360,7 @@ void pag_plan_use(pag_plan *l, uint32_t width, pag_kind kind) {
     l->step = pag_samples(kind);
     l->row_bytes = (size_t)width * l->step;
     l->has_few_colours = kind == PAG_INDEXED;
+    l->has_key = false;
     for (uint32_t i = 0; l->has_few_colours && i < l->colour_count; ++i) {
         l->place[find_place(l, l->colours[i])] = (uint16_t)(1U + i);
     }
@@ -323,7 +415,7 @@ static bool is_grey_row(const uint8_t *row, uint32_t width, uint32_t bytes, bool
 static bool index_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
     const uint32_t width = l->width;
     const uint32_t bytes = bytes_of(l->layout);
-    if (l->kind == PAG_GREY) {
+    if (l->kind == PAG_GREY && l->bits == 8U) {
         if (bytes == 3U) {
             for (uint32_t x = 0; x < width; ++x) {
                 to[x] = from[(size_t)x * 3U];
@@ -382,6 +474,10 @@ static void pack_row(const pag_plan *l, const uint8_t *from, uint8_t *to) {
         const uint8_t *p = from + (size_t)x * bytes;
         uint8_t *q = to + (size_t)x * l->step;
         q[0] = p[swaps ? 2 : 0];
+        if (l->step <= 2U) { /* grey */
+            q[l->step - 1U] = p[(l->step == 1U) ? 0 : 3];
+            continue;
+        }
         q[1] = p[1];
         q[2] = p[swaps ? 0 : 2];
         if (l->step == 4U) {

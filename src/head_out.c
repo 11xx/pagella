@@ -61,6 +61,16 @@ static size_t write_colours(const pag_plan *l, uint8_t *to) {
     return size;
 }
 
+/* The clear colour of a picture without a list, each sample with 16 bits. */
+static size_t write_key(const pag_plan *l, uint8_t *to) {
+    uint8_t *p = to + PAG_CHUNK_HEAD;
+    for (uint32_t i = 0; i < 3U; ++i) {
+        p[2U * i] = 0;
+        p[2U * i + 1U] = (uint8_t)(l->key_colour >> 8U * i);
+    }
+    return pag_end_chunk(to, "tRNS", 6);
+}
+
 bool pag_head_write(const pag_plan *l, uint32_t height, const pag_buffer *extras, pag_buffer *file) {
     static const uint8_t signature[PAG_SIGNATURE] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     uint8_t head[PAG_SIGNATURE + PAG_CHUNK_HEAD + 13 + PAG_CHUNK_END];
@@ -72,7 +82,8 @@ bool pag_head_write(const pag_plan *l, uint32_t height, const pag_buffer *extras
     memcpy(p + 8, rest, sizeof rest);
     (void)pag_end_chunk(head + PAG_SIGNATURE, "IHDR", 13);
     uint8_t colours[COLOURS_ROOM];
-    const size_t size = (l->kind == PAG_INDEXED) ? write_colours(l, colours) : 0U;
+    const bool has_key = l->kind == PAG_RGB && l->has_key;
+    const size_t size = (l->kind == PAG_INDEXED) ? write_colours(l, colours) : has_key ? write_key(l, colours) : 0U;
     return pag_buffer_add(file, head, sizeof head) && pag_buffer_add(file, extras->bytes, extras->size) &&
            pag_buffer_add(file, colours, size);
 }

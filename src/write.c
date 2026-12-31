@@ -6,6 +6,8 @@
 #include "head_out.h"
 
 enum {
+    SMALL_PIXELS = 1 << 18,
+    LARGE_LIST = 8, /* a list of colours that takes more than one part in so many of a file may not pay */
     KEPT_BYTES = 8 << 20, /* a picture from a source that takes no more is looked at as a whole */
 };
 
@@ -30,6 +32,32 @@ static pagella_status write_all(const pagella_options *options, pag_pieces *p) {
     return status;
 }
 
+/*
+ * Writes a small picture whose colours are listed. Where the list takes much of the file, it is written without one as
+ * well, and the shorter file counts.
+ */
+static pagella_status write_small(const pagella_options *options, pag_pieces *p, pag_plan *plan, pag_profile profile) {
+    const pagella_sink sink = p->sink;
+    const pagella_status sink_failure = p->sink_failure;
+    pag_buffer made = {0};
+    pag_buffer other = {0};
+    p->sink = (pagella_sink){pag_buffer_add, &made};
+    p->sink_failure = PAGELLA_NO_MEMORY;
+    pagella_status status = write_all(options, p);
+    if (status == PAGELLA_OK && pag_plan_list_bytes(plan) > made.size / LARGE_LIST) {
+        pag_plan_drop_list(plan, profile);
+        p->sink.context = &other;
+        status = write_all(options, p);
+    }
+    if (status == PAGELLA_OK) {
+        const pag_buffer *best = (other.size != 0U && other.size < made.size) ? &other : &made;
+        status = sink.write(sink.context, best->bytes, best->size) ? PAGELLA_OK : sink_failure;
+    }
+    free(made.bytes);
+    free(other.bytes);
+    return status;
+}
+
 static pagella_status write_picture(const pagella_picture *a, const pagella_options *options, const pagella_sink *sink,
                                     pagella_status sink_failure) {
     pag_plan *plan = malloc(sizeof *plan);
@@ -39,7 +67,8 @@ static pagella_status write_picture(const pagella_picture *a, const pagella_opti
     pagella_status status = PAGELLA_NO_MEMORY;
     pag_plan_begin(plan, a->layout, a->width);
     if (pag_look_at_rows(plan, a->pixels, a->stride, a->height)) {
-        pag_plan_end(plan, pag_profile_for((options != NULL) ? options->extras : NULL, a->layout));
+        const pag_profile profile = pag_profile_for((options != NULL) ? options->extras : NULL, a->layout);
+        pag_plan_end(plan, profile);
         pag_pieces p = {
             .plan = plan,
             .height = a->height,
@@ -48,7 +77,8 @@ static pagella_status write_picture(const pagella_picture *a, const pagella_opti
             .sink = *sink,
             .sink_failure = sink_failure,
         };
-        status = write_all(options, &p);
+        const bool is_small = plan->kind == PAG_INDEXED && a->height <= SMALL_PIXELS / a->width;
+        status = is_small ? write_small(options, &p, plan, profile) : write_all(options, &p);
     }
     free(plan);
     return status;

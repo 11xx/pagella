@@ -24,6 +24,9 @@ typedef struct pag_plan {
     size_t row_bytes; /* without the byte of the filter */
     uint32_t step; /* bytes of a pixel, or 1 */
     bool has_few_colours, is_opaque; /* so far */
+    bool is_looked_at, is_grey;
+    bool has_key; /* one colour is clear wherever it stands, and all others are full */
+    uint32_t key_colour; /* red at the bottom, alpha 0 at the top */
     bool is_told; /* the caller named the colours, and there may still be others */
     uint32_t colour_count; /* for indexed and grey pictures */
     uint32_t colours[256]; /* red at the bottom, alpha at the top */
@@ -48,6 +51,9 @@ void pag_plan_begin(pag_plan *plan, pagella_layout layout, uint32_t width);
 void pag_plan_assume(pag_plan *plan, pagella_layout layout, uint32_t width);
 void pag_plan_look(pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room);
 void pag_plan_end(pag_plan *plan, pag_profile profile);
+/* What the list of colours takes in the file, and the same picture without one, for a plan that has ended. */
+size_t pag_plan_list_bytes(const pag_plan *plan);
+void pag_plan_drop_list(pag_plan *plan, pag_profile profile);
 
 /* For pictures that share a list of colours: adds one, if there is still place, and codes rows as a kind of 8 bits. */
 bool pag_plan_add_colour(pag_plan *plan, uint32_t colour);

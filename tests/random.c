@@ -73,6 +73,44 @@ static void draw(uint8_t *p, uint32_t w, uint32_t h, uint32_t n) {
     free(set);
 }
 
+/* Makes a picture grey with alpha, or gives it one clear colour, which now and then has a full pixel as well. */
+static void change_alpha(uint8_t *p, size_t pixels) {
+    const uint32_t way = any(4);
+    const uint8_t clear[4] = {(uint8_t)any(256), (uint8_t)any(256), (uint8_t)any(256), 0};
+    const size_t full = (any(3) == 0U) ? any((uint32_t)pixels) : pixels;
+    for (size_t i = 0; way < 2U && i < pixels; ++i, p += 4) {
+        if (way == 0U) {
+            p[1] = p[0];
+            p[2] = p[0];
+        } else {
+            p[3] = 255;
+            memcpy(p, clear, (i == full) ? 3U : (p[0] % 4U == 0U) ? 4U : 0U);
+        }
+    }
+}
+
+/* Whether the same picture with blue first gives the same file. */
+static int writes_same(const pagella_picture *rgba, const uint8_t *file, size_t size) {
+    const size_t bytes = rgba->stride * rgba->height;
+    uint8_t *p = malloc(bytes);
+    memcpy(p, rgba->pixels, bytes);
+    for (size_t i = 0; i < bytes; i += 4U) {
+        const uint8_t red = p[i];
+        p[i] = p[i + 2U];
+        p[i + 2U] = red;
+    }
+    pagella_picture bgra = *rgba;
+    bgra.pixels = p;
+    bgra.layout = PAGELLA_BGRA;
+    uint8_t *other = NULL;
+    size_t other_size = 0;
+    pagella_write(&bgra, &(pagella_options){.threads = 1}, &other, &other_size);
+    const int same = size == other_size && memcmp(file, other, size) == 0;
+    pagella_free(other);
+    free(p);
+    return same;
+}
+
 /* Whether this library reads the same pixels as libpng, in a layout and a stride of its choice. */
 static int reads_same(const uint8_t *file, size_t size, uint32_t threads) {
     uint32_t w = 0;
@@ -132,6 +170,9 @@ int main(int argc, char **argv) {
         size_t bytes = (size_t)w * h * n;
         uint8_t *p = malloc(bytes);
         draw(p, w, h, n);
+        if (n == 4U) {
+            change_alpha(p, (size_t)w * h);
+        }
         size_t size = 0;
         pagella_picture picture = {.pixels = p, .stride = (size_t)w * n, .width = w, .height = h};
         picture.layout = n == 4U ? PAGELLA_RGBA : PAGELLA_RGB;
@@ -145,6 +186,10 @@ int main(int argc, char **argv) {
             return 1;
         }
         pagella_free(other);
+        if (n == 4U && s % 4U == 0U && !writes_same(&picture, file, size)) {
+            printf("picture %u: %ux%ux%u: depends on the layout\n", s, w, h, n);
+            return 1;
+        }
         sum = sum_up(sum, file, size);
         uint32_t rw = 0;
         uint32_t rh = 0;
