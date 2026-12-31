@@ -2,11 +2,7 @@
 
 #include <string.h>
 
-#include "cpu.h"
-
-#if PAG_X86
-#include <immintrin.h>
-#endif
+#include "vectors.h"
 
 /* The order of bytes that the caller wants. */
 static uint32_t order(const pag_form *f, const uint8_t rgba[4]) {
@@ -59,7 +55,7 @@ bool pag_form_make(pag_form *f, const pag_head *h, pagella_layout layout) {
     return true;
 }
 
-#if PAG_X86
+#if PAG_VECTORS
 /* Pixels of 1, 2 or 4 bits, 16 at a time, into four bytes each. Returns how many. */
 static PAG_AVX2 uint32_t map_few(const pag_form *f, const uint8_t *row, uint32_t width, uint8_t *to) {
     const uint32_t bits = f->head->bits;
@@ -115,8 +111,8 @@ static void place_mapped(const pag_form *f, const uint8_t *row, uint32_t width, 
             memcpy(to + (size_t)x * 3U, &f->map[row[x]], 4);
         }
     }
-#if PAG_X86
-    else if (bytes == 4U && pag_cpu_has_avx2()) {
+#if PAG_VECTORS
+    else if (bytes == 4U && pag_cpu_has_vectors()) {
         x = map_few(f, row, width, to);
     }
 #endif

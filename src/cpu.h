@@ -21,6 +21,15 @@
 #define PAG_X86 0
 #endif
 
+/* Every 64-bit ARM has NEON, so that there is nothing to choose. */
+#if !defined(PAG_PLAIN) && defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define PAG_ARM 1
+#define PAG_AVX2
+#else
+#define PAG_ARM 0
+#endif
+#define PAG_VECTORS (PAG_X86 || PAG_ARM) /* code that vectors.h makes fit for both */
+
 static inline bool pag_cpu_has_avx2(void) {
 #if PAG_X86
     return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2") &&
@@ -28,6 +37,11 @@ static inline bool pag_cpu_has_avx2(void) {
 #else
     return false;
 #endif
+}
+
+/* Whether code under PAG_VECTORS runs here. */
+static inline bool pag_cpu_has_vectors(void) {
+    return PAG_ARM || pag_cpu_has_avx2();
 }
 
 #endif

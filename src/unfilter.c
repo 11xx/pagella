@@ -2,11 +2,7 @@
 
 #include <string.h>
 
-#include "cpu.h"
-
-#if PAG_X86
-#include <immintrin.h>
-#endif
+#include "vectors.h"
 
 enum {
     ROWS = 4, /* that are restored at once */
@@ -56,7 +52,7 @@ static void unfilter_plainly(pag_filter filter, uint8_t *row, const uint8_t *abo
     }
 }
 
-#if PAG_X86
+#if PAG_VECTORS
 /* The last three filters for pixels of 3 to 8 bytes, up to where 8 bytes would go too far. Returns how many bytes. */
 static PAG_AVX2 size_t unfilter_pixels(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size,
                                        size_t step) {
@@ -89,8 +85,8 @@ static PAG_AVX2 size_t unfilter_pixels(pag_filter filter, uint8_t *row, const ui
 #endif
 
 void pag_unfilter(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step) {
-#if PAG_X86
-    if ((filter == PAG_AVERAGE || filter == PAG_PAETH) && step >= 3U && pag_cpu_has_avx2()) {
+#if PAG_VECTORS
+    if ((filter == PAG_AVERAGE || filter == PAG_PAETH) && step >= 3U && pag_cpu_has_vectors()) {
         const size_t done = unfilter_pixels(filter, row, above, size, step);
         for (size_t i = done; i < size; ++i) {
             const uint8_t left = (i >= step) ? row[i - step] : 0U;
@@ -109,10 +105,10 @@ uint64_t pag_unfilter_room(uint32_t width) {
 }
 
 bool pag_can_unfilter_rows(void) {
-    return pag_cpu_has_avx2();
+    return pag_cpu_has_vectors();
 }
 
-#if PAG_X86
+#if PAG_VECTORS
 /* Where the bytes of four pixels in the caller's order come from. Without a fourth one it is zero. */
 static PAG_AVX2 __m128i order_of(const pag_move *m) {
     uint8_t order[16];

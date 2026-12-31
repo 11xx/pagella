@@ -2,10 +2,26 @@
 
 #include <string.h>
 
-#include "cpu.h"
+#include "vectors.h"
 
-#if PAG_X86
-#include <immintrin.h>
+/* An instruction for this checksum, which most ARMs have. What is known when compiling need not be asked. */
+#if PAG_ARM && (defined(__ARM_FEATURE_CRC32) || defined(__linux__))
+#define PAG_ARM_CRC 1
+#include <arm_acle.h>
+#ifdef __ARM_FEATURE_CRC32
+#define PAG_CRC
+#define PAG_HAS_CRC true
+#else
+#include <sys/auxv.h>
+#ifdef __clang__
+#define PAG_CRC __attribute__((target("crc")))
+#else
+#define PAG_CRC __attribute__((target("+crc")))
+#endif
+#define PAG_HAS_CRC ((getauxval(AT_HWCAP) & (1UL << 7U)) != 0U)
+#endif
+#else
+#define PAG_ARM_CRC 0
 #endif
 
 enum {
@@ -94,10 +110,25 @@ static PAG_FOLD uint32_t crc_quickly(uint32_t crc, const uint8_t *p, size_t size
 }
 #endif
 
+#if PAG_ARM_CRC
+static PAG_CRC uint32_t crc_quickly(uint32_t crc, const uint8_t *p, size_t size) {
+    for (; size >= 8U; size -= 8U, p += 8) {
+        uint64_t part;
+        memcpy(&part, p, 8);
+        crc = __crc32d(crc, part);
+    }
+    return crc_slowly(crc, p, size);
+}
+#endif
+
 uint32_t pag_crc(uint32_t crc, const uint8_t *data, size_t size) {
     crc = ~crc;
 #if PAG_X86
     if (size >= 64U && __builtin_cpu_supports("sse4.1") && __builtin_cpu_supports("pclmul")) {
+        return ~crc_quickly(crc, data, size);
+    }
+#elif PAG_ARM_CRC
+    if (size >= 64U && PAG_HAS_CRC) {
         return ~crc_quickly(crc, data, size);
     }
 #endif
@@ -138,6 +169,30 @@ static PAG_AVX2 void add_quickly(uint32_t *low, uint32_t *high, const uint8_t *p
         *high += parts[1][i] * 64U + parts[2][i] * 32U + parts[3][i];
     }
 }
+#elif PAG_ARM
+/* The same. Each of the 64 columns is summed up, which fits into 16 bits, and weighed at the end. */
+static void add_quickly(uint32_t *low, uint32_t *high, const uint8_t *p, size_t size) {
+    uint32x4_t sum = vdupq_n_u32(0);
+    uint32x4_t before = sum; /* the sum in front of each step */
+    uint16x8_t column[8] = {vdupq_n_u16(0)};
+    const uint32_t steps = (uint32_t)(size / 64U);
+    for (uint32_t i = 0; i < steps; ++i) {
+        uint16x8_t step = vdupq_n_u16(0);
+        before = vaddq_u32(before, sum);
+        for (uint32_t k = 0; k < 8U; k += 2U, p += 16) {
+            const uint8x16_t v = vld1q_u8(p);
+            step = vpadalq_u8(step, v);
+            column[k] = vaddw_u8(column[k], vget_low_u8(v));
+            column[k + 1U] = vaddw_high_u8(column[k + 1U], v);
+        }
+        sum = vpadalq_u16(sum, step);
+    }
+    *high += (*low * steps + vaddvq_u32(before)) * 64U;
+    *low += vaddvq_u32(sum);
+    for (uint32_t i = 0; i < 64U; ++i) {
+        *high += column[i / 8U][i % 8U] * (64U - i);
+    }
+}
 #endif
 
 static void add_slowly(uint32_t *low, uint32_t *high, const uint8_t *p, size_t size) {
@@ -153,8 +208,8 @@ uint32_t pag_adler(uint32_t adler, const uint8_t *data, size_t size) {
     while (size > 0U) {
         const size_t part = (size < RUN) ? size : RUN;
         size_t done = 0;
-#if PAG_X86
-        if (pag_cpu_has_avx2()) {
+#if PAG_VECTORS
+        if (pag_cpu_has_vectors()) {
             done = part & ~(size_t)63U;
             add_quickly(&low, &high, data, done);
             high %= BASE;

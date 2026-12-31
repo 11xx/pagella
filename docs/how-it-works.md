@@ -43,7 +43,8 @@ The name says that the chunk is private, that readers may skip it, and that prog
 - Most filters need the pixel to the left, so a row cannot be split up. Four rows are restored at once instead, each two pixels behind the one above, and by then what it needs from there is finished. Rows whose filter needs only one neighbour go by themselves. (`unfilter.c`)
 - Pixels go straight from that into the caller's layout, also from grey. Indices of 1, 2 and 4 bits are looked up 16 at a time. All other steps stay within the cache of a processor core. (`unfilter.c`, `rows_in.c`)
 - The rows of an interlaced picture are restored the same way, eight at a time, and their pixels are then spread out. (`read.c`)
-- Checksums use the carry-less multiplication of the processor. They are always checked.
+- Checksums use the carry-less multiplication of x86 processors, or the instruction that ARM has for them. They are always checked. (`sums.c`)
+- Vector code is written once. For ARM, `vectors.h` says what the operations of x86 processors mean there, and a register of 256 bits is two of 128. ARM with the highest byte first, and all other processors, run plain C. (`cpu.h`, `vectors.h`)
 - Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
 
 ### What is forgiven

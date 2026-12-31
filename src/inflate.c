@@ -538,20 +538,20 @@ static inline __attribute__((always_inline)) bool read_quickly(pag_inflate *z, u
     return true;
 }
 
-#if PAG_X86
+#if PAG_VECTORS
 static PAG_AVX2 bool read_quickly_avx2(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    return read_quickly(z, out, at, limit, 1, pag_copy_back_avx2);
+    return read_quickly(z, out, at, limit, 1, pag_copy_back_quickly);
 }
 
 static PAG_AVX2 bool read_wide_avx2(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    return read_quickly(z, out, at, limit, 2, pag_copy_back_avx2);
+    return read_quickly(z, out, at, limit, 2, pag_copy_back_quickly);
 }
 #endif
 
 static bool read_coded(pag_inflate *z, uint8_t *out, size_t *at, size_t limit, size_t size) {
     bool is_fine;
-#if PAG_X86
-    if (pag_cpu_has_avx2()) {
+#if PAG_VECTORS
+    if (pag_cpu_has_vectors()) {
         is_fine = (size == 1U) ? read_quickly_avx2(z, out, at, limit) : read_wide_avx2(z, out, at, limit);
     } else
 #endif

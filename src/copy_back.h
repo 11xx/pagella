@@ -5,11 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "cpu.h"
-
-#if PAG_X86
-#include <immintrin.h>
-#endif
+#include "vectors.h"
 
 enum {
     PAG_COPY_MORE = 32, /* bytes behind a copy that may be written */
@@ -31,7 +27,7 @@ static inline void pag_copy_back_plain(uint8_t *to, size_t distance, size_t leng
     }
 }
 
-#if PAG_X86
+#if PAG_VECTORS
 /* From where each of 32 bytes comes when the first ones repeat, for distances up to 16. */
 #define PAG_R8(i, d)                                                                                                   \
     (i) % (d), ((i) + 1) % (d), ((i) + 2) % (d), ((i) + 3) % (d), ((i) + 4) % (d), ((i) + 5) % (d), ((i) + 6) % (d),   \
@@ -44,8 +40,8 @@ static const _Alignas(32) uint8_t pag_repeat[17][32] = {
 };
 
 /* The same. The first 16 bytes need no decision, and most copies in photographs are not longer. */
-static PAG_AVX2 inline __attribute__((always_inline)) void pag_copy_back_avx2(uint8_t *to, size_t distance,
-                                                                              size_t length) {
+static PAG_AVX2 inline __attribute__((always_inline)) void pag_copy_back_quickly(uint8_t *to, size_t distance,
+                                                                                 size_t length) {
     const uint8_t *stop = to + length;
     const uint8_t *from = to - distance;
     const __m128i first = _mm_loadu_si128((const __m128i *)(const void *)from);
