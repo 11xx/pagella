@@ -81,7 +81,7 @@ typedef struct pagella_extras {
     size_t icc_size;
     const uint8_t *exif; /* begins with the byte order, "II" or "MM" */
     size_t exif_size;
-    const uint8_t *xmp; /* text in UTF-8 */
+    const uint8_t *xmp; /* text in UTF-8, which nobody checks */
     size_t xmp_size;
     /* What follows is only in PNG. First the numbers of ITU-T H.273: 12 and 13 are Display P3, 9 and 16 BT.2020 PQ. */
     uint8_t primaries;
