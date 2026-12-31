@@ -249,7 +249,7 @@ static bool unpack(found *f, const uint8_t *data, size_t size, bool has_size, pa
         most = (is_fine && has_size && made.size >= 4U) ? pag_number(made.made) : most;
     }
     uint32_t adler = 0;
-    is_fine = is_fine && made.size <= most && pag_inflate_finish(z, made.made, made.size) && z->block == PAG_ENDED &&
+    is_fine = is_fine && made.size <= most && pag_inflate_finish(z, made.made, &made.size) && z->block == PAG_ENDED &&
               pag_inflate_trailer(z, &adler) && pag_is_whole(pag_adler(1, made.made, made.size), adler);
     free(z);
     f->memory += sizeof *z;

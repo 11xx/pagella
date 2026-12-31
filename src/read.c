@@ -176,7 +176,7 @@ typedef struct flow {
     pag_inflate z; /* last, since it ends with tables that need no beginning */
 } flow;
 
-/* Makes sure that there is a whole line. The stream may have left more bytes than are wanted, which is an error. */
+/* Makes sure that there is a whole line. The stream may have left more bytes than are wanted. */
 static bool flow_line(flow *f, size_t line, uint64_t wanted) {
     if (f->at - f->used >= line) {
         return true;
@@ -200,8 +200,7 @@ static bool flow_line(flow *f, size_t line, uint64_t wanted) {
             break;
         }
     }
-    const size_t there = f->at - f->used;
-    return there >= line && there <= wanted;
+    return f->at - f->used >= line;
 }
 
 /* Gives the sink what it does not have yet of some rows. */
@@ -238,6 +237,7 @@ typedef struct stretch {
     uint32_t first, rows; /* of the picture, or of each pass when it is interlaced */
     uint32_t adler; /* of its bytes, once they are read */
     uint32_t said; /* what the stream says behind the last one */
+    bool has_more; /* the stream goes on behind the last row */
     uint8_t *pixels; /* where they go, or null for the sink, a few at a time */
 } stretch;
 
@@ -302,8 +302,8 @@ static needs needs_of(const job *j, const stretch *s) {
 }
 
 /*
- * Reads a stretch, and all that follows it if it is the last one. False when it is damaged, or refers to anything
- * before it. A stretch at row 0 begins with the head of the stream.
+ * Reads a stretch, and all that follows it if it is the last one, but for bytes that no row needs. False when it is
+ * damaged, or refers to anything before it. A stretch at row 0 begins with the head of the stream.
  */
 static bool read_stretch(job *j, stretch *s, uint8_t *memory, bool is_last) {
     const needs n = needs_of(j, s);
@@ -320,12 +320,13 @@ static bool read_stretch(job *j, stretch *s, uint8_t *memory, bool is_last) {
     } else {
         f->z.feed = &f->feed;
     }
-    const bool is_read = (s->first != 0U || pag_inflate_head(&f->z)) &&
-                         flow_rows(j, f, &room, s, stretch_bytes(&j->head, s)) &&
-                         pag_inflate_finish(&f->z, f->bytes, f->at) && (f->z.block == PAG_ENDED) == is_last &&
-                         (!is_last || pag_inflate_trailer(&f->z, &s->said));
+    const bool is_read =
+        (s->first != 0U || pag_inflate_head(&f->z)) && flow_rows(j, f, &room, s, stretch_bytes(&j->head, s));
+    const bool is_whole = is_read && f->at == f->used && pag_inflate_finish(&f->z, f->bytes, &f->at) &&
+                          (f->z.block == PAG_ENDED) == is_last && (!is_last || pag_inflate_trailer(&f->z, &s->said));
+    s->has_more = is_read && f->at > f->used;
     s->adler = f->adler;
-    return (j->is_stream || pag_feed_drain(&f->feed)) && is_read;
+    return (j->is_stream || pag_feed_drain(&f->feed)) && (is_whole || s->has_more);
 }
 
 static pagella_status read_in_order(job *j) {
@@ -341,8 +342,9 @@ static pagella_status read_in_order(job *j) {
     if (memory == NULL) {
         return PAGELLA_NO_MEMORY;
     }
-    const bool is_fine = read_stretch(j, &all, memory, true) && pag_is_whole(all.adler, all.said);
     const pag_feed *feed = &((const flow *)(const void *)memory)->feed;
+    const bool is_fine =
+        read_stretch(j, &all, memory, true) && (all.has_more ? !feed->is_cut : pag_is_whole(all.adler, all.said));
     const bool is_cut = feed->is_cut && !feed->is_damaged;
     free(memory);
     return is_fine ? PAGELLA_OK : j->has_sink_failed ? PAGELLA_SINK_FAILED : is_cut ? PAGELLA_CUT_OFF : PAGELLA_DAMAGED;
@@ -431,7 +433,8 @@ static void stretch_task(void *context, uint32_t worker, uint32_t index) {
         return;
     }
     s->pixels = (j->sink == NULL) ? j->pixels + (size_t)s->first * j->stride : memory + needs_of(j, s).all;
-    if (!read_stretch(j, s, memory, index + 1U == t->count) || (j->sink != NULL && !give_in_turn(t, s))) {
+    if (!read_stretch(j, s, memory, index + 1U == t->count) || s->has_more ||
+        (j->sink != NULL && !give_in_turn(t, s))) {
         pthread_mutex_lock(&t->lock);
         atomic_store(&t->has_failed, true);
         pthread_cond_broadcast(&t->moved);

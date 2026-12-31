@@ -12,7 +12,7 @@ The version follows the [PVP](https://pvp.haskell.org/): in `0.1.0` the first tw
 - Leaves out what the pixels do not need: an alpha that is full everywhere or says no more than which colour is clear, colours where all is grey, and the lower 8 of 16 bits when they repeat the upper ones.
 - Writes a picture whose rows come from a function to a sink, and gives the rows of a file to one, in the same memory however long the page is.
 - Writes animations picture by picture and finds what changed in each. Plays those of all programs, as full pictures with their times.
-- Reads all PNG files, within a memory limit, into the same layouts. Files that are broken, cut off or not supported give a status that says so.
+- Reads all PNG files, within a memory limit, into the same layouts. Files that are broken, cut off or not supported give a status that says so, but small faults that leave the pixels alone are forgiven.
 - Reads its own files on many threads, and screenshots of Apple's systems on as many as the file has bands, which are two.
 - Reads large photographs of other programs on several threads, too.
 - Writes and gives back what a file says beside its pixels: ICC profiles, the other ways to say what colours mean, Exif, XMP, the density of the pixels, and the screen on which bright pictures were graded.

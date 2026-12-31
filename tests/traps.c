@@ -52,7 +52,7 @@ static void put_run(odd *o) {
     put_bits(o, 0, 5);
 }
 
-/* Rows that end behind the bytes that are unpacked at once, and more copies behind them. */
+/* Rows that end behind the bytes that are unpacked at once, and more copies behind them that nobody needs. */
 static void go_on_behind_the_rows(void) {
     const uint32_t size = WINDOW + WORK + 256U;
     file f = begin(1, size / 2U, 8, PAG_GREY);
@@ -79,7 +79,7 @@ static void go_on_behind_the_rows(void) {
     pagella_shown shown;
     uint8_t *pixels = malloc(size / 2U);
     CHECK(pixels != NULL && pagella_player_open(f.at, f.size, NULL, PAGELLA_GREY, &player) == PAGELLA_OK);
-    CHECK(pagella_player_next(player, pixels, 1, &shown) == PAGELLA_DAMAGED);
+    CHECK(pagella_player_next(player, pixels, 1, &shown) == PAGELLA_OK && pixels[size / 2U - 1U] == 0);
     pagella_player_close(player);
     free(pixels);
     free(o.out);
@@ -236,10 +236,56 @@ static void name_all_colours(void) {
     name_colours((chunk){"cHRM", white + 4, 28}, (chunk){"iDOT", "", 0}, false);
 }
 
+typedef enum place {
+    NOTHING,
+    COLOURS, /* the checksum of their chunk */
+    PIXELS, /* the same */
+    STREAM, /* the one at its own end */
+} place;
+
+/* Two rows of one pixel, 0 and 1, from size bytes, behind a list of colours. One bit of a chunk may be wrong. */
+static void read_faulty(uint8_t bits, pag_kind kind, chunk colours, size_t size, place wrong, pagella_status status) {
+    static const uint8_t raw[7] = {0, 0, 0, 1, 0, 2, 0};
+    file f = begin(1, 2, bits, kind);
+    if (colours.name != NULL) {
+        add(&f, colours.name, colours.data, colours.size);
+        f.at[f.size - 1U] ^= (wrong == COLOURS) ? 1U : 0U;
+    }
+    add_stored(&f, "IDAT", NULL, 0, raw, size);
+    const size_t end = f.size;
+    if (wrong == STREAM) {
+        f.at[end - 5U] ^= 1U;
+        const size_t length = 11U + size;
+        (void)pag_end_chunk(f.at + end - length - 12U, "IDAT", length);
+    }
+    f.at[end - 1U] ^= (wrong == PIXELS) ? 1U : 0U;
+    add(&f, "IEND", NULL, 0);
+    for (uint32_t threads = 1; threads < 5U; threads += 3U) {
+        uint8_t pixels[8] = {0};
+        CHECK(pagella_read(f.at, f.size, &(pagella_options){.threads = threads}, PAGELLA_RGBA, pixels, 4) == status);
+        CHECK(status != PAGELLA_OK || (kind == PAG_GREY && pixels[0] == 0U && pixels[4] == 1U) ||
+              (kind == PAG_INDEXED && memcmp(pixels, "abc\377", 4) == 0));
+    }
+    free(f.at);
+}
+
+/* What libpng only warns of is forgiven, and what may have cost pixels is not. */
+static void forgive(void) {
+    const chunk none = {0};
+    read_faulty(8, PAG_GREY, none, 4, NOTHING, PAGELLA_OK);
+    for (size_t size = 5; size < 8U; ++size) {
+        read_faulty(8, PAG_GREY, none, size, NOTHING, PAGELLA_OK);
+        read_faulty(8, PAG_GREY, none, size, PIXELS, PAGELLA_DAMAGED);
+    }
+    read_faulty(8, PAG_GREY, none, 3, NOTHING, PAGELLA_DAMAGED);
+    read_faulty(8, PAG_GREY, none, 4, STREAM, PAGELLA_DAMAGED);
+    read_faulty(8, PAG_GREY, none, 4, PIXELS, PAGELLA_DAMAGED);
+}
+
 /* With a number it runs only that one of the cases. */
 int main(int argc, char **argv) {
-    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide,       see_through_colours, end_alone,
-                                   read_strange_text,     name_all_colours};
+    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide, see_through_colours, end_alone, read_strange_text,
+                                   name_all_colours,      forgive};
     for (int i = 0; i < (int)(sizeof cases / sizeof *cases); ++i) {
         if (argc < 2 || atoi(argv[1]) == i) {
             cases[i]();

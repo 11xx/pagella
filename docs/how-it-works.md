@@ -46,6 +46,17 @@ The name says that the chunk is private, that readers may skip it, and that prog
 - Checksums use the carry-less multiplication of the processor. They are always checked.
 - Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
 
+### What is forgiven
+
+Files that break a rule but leave no doubt about their pixels are read. libpng only warns of most of this, too:
+
+- damaged chunks that nobody needs to see the picture, and those at a wrong place or of a wrong length, which are as if they were not there;
+- a stream with more bytes than the rows need. Its own checksum counts for all of them and neither it nor the rest is looked at, but the checksums of its chunks are;
+- a stream whose copies come from farther away than its head says;
+- whatever stands behind the pixels, and a missing end.
+
+Everything that casts doubt on the pixels is an error: a chunk of pixels or a stream with a wrong checksum, too few bytes, other chunks between those of the pixels, and a list of colours that is damaged where the pixels need it. (`chunks.c`, `read.c`)
+
 ### Several threads
 
 Stretches of rows that can be read by themselves are shared out: the pieces of own files, and the bands of Apple's, whose screenshots say in a chunk `iDOT` where each band of rows begins. Its numbers have 32 bits each: how many bands there are, and for each one its first row, how many rows it has, and how far behind the start of `iDOT` its first `IDAT` begins. A band has any number of `IDAT` chunks. The reader

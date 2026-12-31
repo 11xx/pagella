@@ -661,15 +661,15 @@ uint64_t pag_find_block(pag_inflate *z, const uint8_t *data, size_t size, uint64
     return end;
 }
 
-bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at) {
-    size_t end = at;
+bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t *at) {
+    const size_t end = *at;
     while (z->block != PAG_ENDED) {
         look_ahead(z);
         const pag_in *in = &z->in;
         if (z->block == PAG_NO_BLOCK && !z->is_last && in->next == in->end && in->count == in->behind) {
             return true;
         }
-        if (!go_on(z, out, &end, at + 1U, 1) || end > at) {
+        if (!go_on(z, out, at, end + 1U, 1) || *at > end) {
             return false;
         }
     }

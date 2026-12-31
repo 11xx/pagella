@@ -1,5 +1,6 @@
 /* odd first count [folder]: files that follow the texts of PNG, zlib and deflate in ways that few programs write, and
- * the same with small lies. libpng has to give the same pixels or refuse them too, and so do several threads. */
+ * the same with small lies. libpng has to give the same pixels, with or without a warning, or refuse them too, and so
+ * do several threads. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -214,13 +215,10 @@ static void give_bytes(png_structp png, png_bytep data, size_t size) {
 }
 
 static uint32_t now[2]; /* the file, and how often it was broken */
-static int warnings;
 static char last_warning[200];
 
 static void take_warning(png_structp png, png_const_charp text) {
     (void)png;
-    /* The upper bits of a clear colour mean nothing, whatever they are. */
-    warnings += (strstr(text, "out-of-range samples") == NULL) ? 1 : 0;
     (void)snprintf(last_warning, sizeof last_warning, "%s", text);
 }
 
@@ -229,8 +227,15 @@ static void take_error(png_structp png, png_const_charp text) {
     png_longjmp(png, 1);
 }
 
-/* Whether zlib finds a whole stream with as many bytes as the pixels need, since libpng does not look at its end. */
-static bool is_stream_whole(const bytes *b) {
+typedef enum ending {
+    BROKEN, /* before the last pixel, or right behind it */
+    WHOLE,
+    LONGER, /* a whole stream with more bytes than the pixels need */
+    LONGER_AND_BROKEN, /* or cut off, behind bytes that no pixel needs, where a reader may look or not */
+} ending;
+
+/* What zlib finds, since what libpng says about the end of a stream depends on the sizes of the chunks. */
+static ending ending_of(const bytes *b) {
     const uint8_t *head = b->at + PAG_SIGNATURE + PAG_CHUNK_HEAD;
     const plan p = {.w = pag_number(head),
                     .h = pag_number(head + 4),
@@ -257,14 +262,17 @@ static bool is_stream_whole(const bytes *b) {
             result = (result == Z_BUF_ERROR) ? Z_OK : result;
         } while (result == Z_OK && z.avail_out == 0U);
     }
-    const bool is_whole = result == Z_STREAM_END && z.total_out == mark_rows(&p, NULL);
+    const size_t size = mark_rows(&p, NULL);
+    const bool has_ended = result == Z_STREAM_END;
+    const bool is_longer = z.total_out > size;
+    const bool is_whole = has_ended && z.total_out == size;
     (void)inflateEnd(&z);
-    return is_whole;
+    return is_whole ? WHOLE : !is_longer ? BROKEN : has_ended ? LONGER : LONGER_AND_BROKEN;
 }
 
-/* As 16 bits of red, green, blue and alpha, or null if anything speaks against the file. */
+/* As 16 bits of red, green, blue and alpha, or null if libpng refuses the file. */
 static uint8_t *read_theirs(bytes b) {
-    warnings = 0;
+    volatile bool is_refused = false;
     last_warning[0] = 0;
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, take_error, take_warning);
     png_infop info = png_create_info_struct(png);
@@ -296,11 +304,11 @@ static uint8_t *read_theirs(bytes b) {
         png_read_image(png, rows);
         png_read_end(png, NULL);
     } else {
-        warnings += 1;
+        is_refused = true;
     }
     png_destroy_read_struct(&png, &info, NULL);
     free(rows);
-    if (warnings != 0 || !is_stream_whole(&b)) {
+    if (is_refused) {
         free(p);
         return NULL;
     }
@@ -313,7 +321,9 @@ static bool compare(const bytes *b, bool is_sound) {
     uint8_t *exact = malloc(b->size);
     CHECK(exact != NULL);
     memcpy(exact, b->at, b->size);
+    const ending end = ending_of(b);
     uint8_t *theirs = read_theirs(*b);
+    const bool is_right = theirs != NULL && end != BROKEN;
     const pagella_status head = pagella_read_info(exact, b->size, &info);
     if (head != PAGELLA_OK) {
         CHECK(theirs == NULL);
@@ -334,13 +344,14 @@ static bool compare(const bytes *b, bool is_sound) {
         if (fits) {
             status = (way == 0U || status == PAGELLA_UNSUPPORTED) ? got : status;
             CHECK(got == status || (way != 0U && status == PAGELLA_OK));
-            if ((got == PAGELLA_OK) != (theirs != NULL) || (is_sound && got != PAGELLA_OK)) {
+            const bool is_open = end == LONGER_AND_BROKEN;
+            if ((!is_open && (got == PAGELLA_OK) != is_right) || (is_sound && got != PAGELLA_OK)) {
                 (void)printf("file %u, %u: they %s (%s), here: %s\n", now[0], now[1],
                              theirs != NULL ? "read it" : "refuse it", last_warning, pagella_status_text(got));
                 CHECK(false && "not the same verdict");
             }
         }
-        for (size_t i = 0; got == PAGELLA_OK && i < (size_t)info.width * info.height; ++i) {
+        for (size_t i = 0; got == PAGELLA_OK && theirs != NULL && i < (size_t)info.width * info.height; ++i) {
             uint16_t rgba[4];
             memcpy(rgba, theirs + i * 8U, 8);
             for (uint32_t k = 0; info.bits != 16U && k < 4U; ++k) {

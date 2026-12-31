@@ -27,7 +27,7 @@ typedef enum pagella_status {
     PAGELLA_SINK_FAILED, /* a function that takes bytes or rows returned false */
     PAGELLA_NOT_PNG,
     PAGELLA_CUT_OFF, /* the file ends too early */
-    PAGELLA_DAMAGED, /* the file breaks the rules of the format */
+    PAGELLA_DAMAGED, /* the file breaks the rules of the format where that may cost pixels */
     PAGELLA_UNSUPPORTED, /* the layout cannot hold the file, or this library does not know what it needs */
 } pagella_status;
 

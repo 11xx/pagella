@@ -66,9 +66,10 @@ void pag_inflate_at(pag_inflate *z, const uint8_t *data, size_t size, uint64_t b
 
 /*
  * Reads what is left when all bytes are there: ends of blocks and empty ones, up to the end of the stream, or of what
- * is given of it when that is the end of a block. False when there is anything else.
+ * is given of it when that is the end of a block. False when there is anything else. If that is more bytes, the first
+ * of them are added, as pag_inflate_until does it.
  */
-bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t at);
+bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t *at);
 
 /* The two bytes before a stream that say what it is. False when it is none. */
 bool pag_inflate_head(pag_inflate *z);
