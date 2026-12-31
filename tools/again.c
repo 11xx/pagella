@@ -120,7 +120,7 @@ static pagella_status write_moving(const buffer *old, const pagella_info *info, 
     return status;
 }
 
-const char *write_again(const buffer *old, uint32_t threads, buffer *made, bool *is_left_alone) {
+const char *write_again(const buffer *old, uint32_t threads, bool is_read_often, buffer *made, bool *is_left_alone) {
     pagella_info info;
     pagella_status status = pagella_read_info(old->data, old->size, &info);
     if (status != PAGELLA_OK) {
@@ -142,7 +142,7 @@ const char *write_again(const buffer *old, uint32_t threads, buffer *made, bool 
     /* The profile decides whether the new file may be grey. All other things are carried over as they are. */
     const bool fits = !info.is_animation || has_kind_of_colours(old);
     const pagella_extras extras = {.icc = fits ? said->icc : NULL, .icc_size = fits ? said->icc_size : 0U};
-    const pagella_options options = {.threads = threads, .extras = &extras};
+    const pagella_options options = {.threads = threads, .extras = &extras, .is_read_often = is_read_often};
     bool has_joined_short = false;
     status = info.is_animation ? write_moving(old, &info, &options, made, &has_joined_short)
                                : write_still(old, &info, &options, made);

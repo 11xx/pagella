@@ -78,15 +78,18 @@ def pixels_of(path):
     """Red, green, blue and alpha of a picture of 8 bits, or of indices of fewer."""
     chunks, out = dict(parts_of(path)), []
     depth, kind = chunks[b"IHDR"][8:10]
-    clear = chunks.get(b"tRNS", b"") if kind == 3 else b""
+    clear = chunks.get(b"tRNS", b"")
     for row in raw_of(path):
         for x in range(WIDTH):
-            if kind == 3:
-                i = row[x * depth // 8] >> (8 - depth - x * depth % 8) & (1 << depth) - 1
+            i = row[x * depth // 8] >> (8 - depth - x * depth % 8) & (1 << depth) - 1
+            if kind == 0:
+                out.append((i * 255 // ((1 << depth) - 1),) * 3 + (0 if clear == bytes((0, i)) else 255,))
+            elif kind == 3:
                 out.append((*chunks[b"PLTE"][3 * i : 3 * i + 3], clear[i] if i < len(clear) else 255))
             else:
                 p = tuple(row[x * SAMPLES[kind] : (x + 1) * SAMPLES[kind]])
-                out.append((p[0],) * 3 + (*p[1:], 255)[:1] if kind in (0, 4) else (*p, 255)[:4])
+                alpha = 0 if kind == 2 and clear[1::2] == bytes(p) else 255
+                out.append((p[0],) * 3 + p[1:] if kind == 4 else (*p, alpha)[:4])
     return out
 
 
@@ -156,6 +159,17 @@ def check_usual(place):
     expect("nothing is left behind", sorted(os.listdir(place)) == ["link.png", "plain-smaller.png", "plain.png"])
 
 
+def check_read_often(place):
+    source = png(place / "often.png", pixels=bytes((i * i // 700 + i % 7 * 9) % 256 for i in range(WIDTH * HEIGHT * 3)))
+    quick, small = place / "quick.png", place / "small.png"
+    expect("-r is taken", run("-o", quick, source)[0] == 0 and run("-r", "-o", small, source)[0] == 0)
+    expect("and gives a smaller file", small.stat().st_size < quick.stat().st_size)
+    expect("with the same pixels too", pixels_of(small) == pixels_of(source))
+    frames = moving(place / "moving.png", [(7, 1, 10), (9, 1, 10)])
+    code, told, _ = run("-r", "-i", frames)
+    expect("also of an animation", code == 0 and b"became" in told)
+
+
 def check_chunks(place):
     """Chunks beside the pixels are kept, named as dropped, or keep the file from being changed."""
     profile = (b"iCCP", b"some\0\0" + zlib.compress(b"p" * 500))
@@ -184,12 +198,14 @@ def check_chunks(place):
         )
         expect(f"{name}: what is dropped is named", told.endswith(b"without abCD\n") and said == "")
         expect(f"{name}: the pixels are the same", pixels_of(made) == pixels_of(source))
-    order = [k for k, _ in parts_of(run("-f", "-o", made, png(place / "few.png", *colours))[0] == 0 and made)]
+    two = b"".join((b"\xc8\x0a\x1e", b"\x0a\xc8\x5a")[i * i % 7 % 2] for i in range(WIDTH * HEIGHT))
+    run("-f", "-o", made, png(place / "few.png", *colours, pixels=two))
+    order = [k for k, _ in parts_of(made)]
     expect("colours stand before the table", order.index(b"PLTE") > order.index(b"cLLI"))
     samples = [(b"sBIT", b"\5\6\5"), (b"bKGD", bytes(6))]
     run("-f", "-o", made, png(place / "bits.png", *samples, pixels=photo))
     expect("samples that still fit are kept", [p for p in parts_of(made) if p[0] in (b"sBIT", b"bKGD")] == samples)
-    told = run("-f", "-o", made, png(place / "bits.png", *samples))[1]
+    told = run("-f", "-o", made, png(place / "bits.png", *samples, pixels=two))[1]
     expect("and dropped otherwise", b"without sBIT, bKGD" in told and b"sBIT" not in dict(parts_of(made)))
     grey = bytes(i // 9 % 200 for i in range(WIDTH * HEIGHT) for _ in range(3))
     sound = png(place / "sound.png", (b"tEXt", b"a\0b")).read_bytes()
@@ -328,7 +344,7 @@ def check_all_kinds(place):
             continue
         made = place / "kind-smaller.png"
         code = run("-f", source)[0]
-        same = kind == 0 or b"tRNS" in dict(chunks) and kind == 2 or pixels_of(made) == pixels_of(source)
+        same = pixels_of(made) == pixels_of(source)
         expect(f"kind {kind} with {depth} bits becomes smaller", code == 0 and same)
 
 
@@ -460,6 +476,7 @@ def check_names(place):
 
 for check in (
     check_usual,
+    check_read_often,
     check_chunks,
     check_profiles,
     check_deep,

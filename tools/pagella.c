@@ -15,19 +15,20 @@ enum {
 
 /* What all tasks share. Set before the threads start. */
 static struct arguments {
-    bool is_in_place, is_trial, replaces;
+    bool is_in_place, is_trial, replaces, is_read_often;
     uint32_t threads;
     const char *to;
 } arguments;
 
 static int print_usage(FILE *to) {
-    (void)fputs("usage: pagella [-i | -o place] [-f] [-n] [-j threads] picture.png...\n"
+    (void)fputs("usage: pagella [-i | -o place] [-f] [-n] [-r] [-j threads] picture.png...\n"
                 "writes each picture again with the same pixels, as picture-smaller.png if that is smaller\n"
                 "-i replaces the pictures themselves, each once its new file has been read back\n"
                 "-o is the folder for the new files, or the name of the only one; pictures that do not get smaller\n"
                 "   are copied there as they are\n"
                 "-f replaces other files that are there already\n"
                 "-n writes nothing and says what would happen\n"
+                "-r is for pictures that are read often: takes much longer, for smaller files\n"
                 "- in the place of a file is the standard input or output; behind -- all are names of files\n",
                 to);
     return USAGE;
@@ -37,7 +38,7 @@ static int print_usage(FILE *to) {
 static const char *shrink(task *t, const buffer *old, buffer *out, char *dropped, size_t room) {
     buffer made = {0};
     bool is_left_alone = false;
-    const char *why = write_again(old, t->threads, &made, &is_left_alone);
+    const char *why = write_again(old, t->threads, arguments.is_read_often, &made, &is_left_alone);
     if (why != NULL) {
         t->has_failed = !is_left_alone;
     } else {
@@ -98,7 +99,7 @@ static bool parse_threads(const char *text, uint32_t *threads) {
 
 /* Returns where the names begin, or 0 if the call makes no sense. */
 static int parse(int argc, char **argv) {
-    for (int option; (option = getopt(argc, argv, "ifno:j:")) != -1;) {
+    for (int option; (option = getopt(argc, argv, "ifnro:j:")) != -1;) {
         switch (option) {
         case 'i':
             arguments.is_in_place = true;
@@ -108,6 +109,9 @@ static int parse(int argc, char **argv) {
             break;
         case 'n':
             arguments.is_trial = true;
+            break;
+        case 'r':
+            arguments.is_read_often = true;
             break;
         case 'o':
             arguments.to = optarg;

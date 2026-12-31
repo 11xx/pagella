@@ -91,6 +91,7 @@ The checks on GitHub run all this with gcc and clang on x86-64 and ARM, and the 
 - Chunks about colours come first and are always kept. The library is given the profile, so that greys are not written as colours or the other way round. If a broken one would not fit the new pixels, the file is left alone.
 - Notes are kept, and so are unknown chunks whose names say that they may be copied. `sBIT` and `bKGD` are kept if the samples are written as before. All others are dropped and named.
 - Animations of 16 bits are left alone, and so are those with a still picture beside them. The same holds if frames of at most 10 milliseconds would be joined with others, because browsers show such frames for longer.
+- With `-r` the library takes its time, as described above for files that are read often.
 - The new file is played beside the old one and compared. It is written beside its place, read back from there, and renamed.
 
 `make check-tool` gives it files of all kinds, damaged ones, odd names and folders that it may not write to.
