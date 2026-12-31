@@ -19,7 +19,7 @@ Rows from a function take the same way: one thread after another asks for the ro
 With `is_read_often` the same steps take their time:
 
 - Pieces have a megabyte. Each is coded twice, without filters and with the filter for each row that leaves the fewest different pairs of bytes, and the shorter one counts. (`pieces_out.c`)
-- Copies are looked for at every byte and in up to 32 places. The cheapest way is found for 128 KiB at once, three times, each time with prices from the way before. (`thorough.c`)
+- Copies are looked for at every byte. Places with the same four bytes stand in a tree that is sorted by what follows, so a look at up to 16 of them finds the longest copies. The cheapest way is found for 128 KiB at once, twice, the second time with prices from the first way. (`thorough.c`)
 - Parts of 1,500 symbols become a block together as long as that saves something, so blocks end where the bytes change their nature. (`thorough.c`)
 
 ## The chunk `piEC`

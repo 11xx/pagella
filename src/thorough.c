@@ -12,9 +12,10 @@ enum {
     SEGMENT = 1 << 17, /* bytes whose ways are found together */
     ROOM = 8 * SEGMENT, /* copies of a segment */
     MOST_FOUND = 32, /* copies that begin at a byte */
-    DEPTH = 32, /* places that are looked at for each */
+    DEPTH = 16, /* places that are looked at for each */
     LONG = 192, /* copies from here on are taken without looking at others */
-    PASSES = 3,
+    REMEMBERED = 32, /* bytes at the end of those that others may copy from */
+    PASSES = 2,
     UNIT = 1500, /* symbols that always stay together in a block */
     UNITS = SEGMENT / UNIT + 1,
     BIT = 256, /* prices are parts of a bit */
@@ -54,7 +55,7 @@ typedef struct part {
 struct pag_thorough {
     pag_lines lines;
     uint32_t three[1 << KEY_BITS], four[1 << KEY_BITS]; /* the last place of so many bytes, and 1 */
-    uint32_t before[WINDOW]; /* the place before that had the same four */
+    uint32_t side[WINDOW][2]; /* below each place, those with smaller bytes and with larger ones */
     size_t quiet; /* no copies are looked for up to here */
     size_t segment, segment_end;
     uint32_t parts, next; /* blocks of the segment, and the one that is given next */
@@ -187,37 +188,53 @@ static inline uint32_t equal_bytes(const uint8_t *a, const uint8_t *b, uint32_t 
     return (n < most) ? n : most;
 }
 
-/* Lists the copies that begin at a byte, each longer than all that are nearer. Gives the end of the list. */
-static uint32_t list_copies(pag_thorough *t, size_t at, uint32_t place4, uint32_t place3, uint32_t count) {
+/*
+ * Places with the same four bytes make a tree: those whose bytes are smaller stand on one side of each, those whose
+ * bytes are larger on the other. A new place becomes the root, and takes the tree apart on the way down. It meets the
+ * places in the order in which they came, latest first, and each longer copy that it finds is therefore the nearest
+ * of its length. first and count are where the list of this place begins and ends. Gives its new end.
+ */
+static uint32_t grow_tree(pag_thorough *t, size_t at, uint32_t place, uint32_t longest, uint32_t first,
+                          uint32_t count) {
     const uint8_t *p = t->lines.bytes + at;
-    const size_t left = t->segment_end - at;
+    const size_t left = t->lines.size - at;
     const uint32_t most = (left < PAG_MOST_MATCH) ? (uint32_t)left : PAG_MOST_MATCH;
-    const uint32_t first = count;
     const uint32_t end = (first + MOST_FOUND < ROOM) ? first + MOST_FOUND : ROOM;
-    uint32_t longest = 2;
-    if (place3 != 0U && at + 1U - place3 <= WINDOW) {
-        const uint32_t n = equal_bytes(p, t->lines.bytes + place3 - 1U, most);
-        if (n > longest && count < end) {
-            t->list[count++] = (found){.length = (uint16_t)n, .distance = (uint16_t)(at - place3)};
+    uint32_t *smaller = &t->side[at & (WINDOW - 1U)][0]; /* where the next smaller place is to be hung */
+    uint32_t *larger = &t->side[at & (WINDOW - 1U)][1];
+    uint32_t in_smaller = 0; /* bytes that all places have in common that are still to come on that side */
+    uint32_t in_larger = 0;
+    for (uint32_t depth = 0; place != 0U && at + 1U - place < WINDOW && depth < DEPTH; ++depth) {
+        const uint8_t *q = t->lines.bytes + place - 1U;
+        uint32_t *side = t->side[(place - 1U) & (WINDOW - 1U)];
+        const uint32_t known = (in_smaller < in_larger) ? in_smaller : in_larger;
+        const uint32_t n = known + equal_bytes(p + known, q + known, most - known);
+        if (n > longest) {
             longest = n;
-        }
-    }
-    for (uint32_t d = 0; d < DEPTH && place4 != 0U && at + 1U - place4 <= WINDOW && longest < most; ++d) {
-        const uint8_t *from = t->lines.bytes + place4 - 1U;
-        if (from[longest] == p[longest]) {
-            const uint32_t n = equal_bytes(p, from, most);
-            if (n > longest) {
-                count -= (count == end) ? 1U : 0U; /* the longest one is what counts */
-                count += (count < first) ? 1U : 0U;
-                if (count < ROOM) {
-                    t->list[count++] = (found){.length = (uint16_t)n, .distance = (uint16_t)(at - place4)};
-                }
-                longest = n;
+            count -= (count == end && count > first) ? 1U : 0U; /* the longest one is what counts */
+            if (count < end) {
+                t->list[count++] = (found){.length = (uint16_t)n, .distance = (uint16_t)(at - place)};
             }
         }
-        place4 = t->before[(place4 - 1U) & (WINDOW - 1U)];
+        if (n == most) { /* this place stands for the old one from now on */
+            *smaller = side[0];
+            *larger = side[1];
+            return count;
+        }
+        if (q[n] < p[n]) {
+            *smaller = place;
+            smaller = &side[1];
+            place = side[1];
+            in_smaller = n;
+        } else {
+            *larger = place;
+            larger = &side[0];
+            place = side[0];
+            in_larger = n;
+        }
     }
-    t->quiet = (longest >= LONG) ? at + longest : t->quiet;
+    *smaller = 0;
+    *larger = 0;
     return count;
 }
 
@@ -225,23 +242,50 @@ static inline uint32_t key_of(uint32_t v) {
     return v * 0x9E3779B1U >> (32 - KEY_BITS);
 }
 
-/* Lists all copies of a segment that are worth a thought. None goes beyond its end. */
+/* Lists the copies that begin at a byte, each longer than all that are nearer. Gives the end of the list. */
+static uint32_t list_copies(pag_thorough *t, size_t at, uint32_t count) {
+    const uint32_t v = (uint32_t)load(t->lines.bytes + at);
+    uint32_t *three = &t->three[key_of(v << 8U)];
+    uint32_t *four = &t->four[key_of(v)];
+    const uint32_t first = count;
+    uint32_t longest = 2;
+    if (count < ROOM && *three != 0U && at + 1U - *three < WINDOW) {
+        const uint32_t n = equal_bytes(t->lines.bytes + at, t->lines.bytes + *three - 1U, 4);
+        if (n == 3U) { /* the tree has the longer ones */
+            t->list[count++] = (found){.length = 3, .distance = (uint16_t)(at - *three)};
+            longest = 3;
+        }
+    }
+    count = grow_tree(t, at, *four, longest, first, count);
+    *three = (uint32_t)at + 1U;
+    *four = (uint32_t)at + 1U;
+    /* None goes beyond the end of the segment. */
+    const size_t left = t->segment_end - at;
+    while (count > first && t->list[count - 1U].length > left) {
+        if (left < 3U || (count - first > 1U && t->list[count - 2U].length >= left)) {
+            count -= 1U;
+        } else {
+            t->list[count - 1U].length = (uint16_t)left;
+        }
+    }
+    return count;
+}
+
+/* Lists all copies of a segment that are worth a thought. */
 static void list_segment(pag_thorough *t) {
     uint32_t count = 0;
     for (size_t at = t->segment; at < t->segment_end; ++at) {
-        t->first[at - t->segment] = count;
-        if (t->lines.size - at < 4U) {
+        const uint32_t first = count;
+        t->first[at - t->segment] = first;
+        if (t->lines.size - at < 4U || (at < t->quiet && t->quiet - at > REMEMBERED)) {
             continue;
         }
-        const uint32_t v = (uint32_t)load(t->lines.bytes + at);
-        uint32_t *three = &t->three[key_of(v << 8U)];
-        uint32_t *four = &t->four[key_of(v)];
-        if (at >= t->quiet) {
-            count = list_copies(t, at, *four, *three, count);
+        count = list_copies(t, at, count);
+        if (at < t->quiet) {
+            count = first;
+        } else if (count > first && t->list[count - 1U].length >= LONG) {
+            t->quiet = at + t->list[count - 1U].length;
         }
-        t->before[at & (WINDOW - 1U)] = *four;
-        *three = (uint32_t)at + 1U;
-        *four = (uint32_t)at + 1U;
     }
     t->first[t->segment_end - t->segment] = count;
 }
