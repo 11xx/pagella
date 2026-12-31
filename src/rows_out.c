@@ -61,7 +61,7 @@ static inline uint32_t equal_pixels(const uint8_t *p, uint32_t most, uint32_t by
 /* Adds the colours of a row, as they stand in memory. False when there are too many. */
 static inline __attribute__((always_inline)) bool list_row(pag_plan *l, const uint8_t *row, uint32_t always,
                                                            uint32_t bytes) {
-    const uint32_t width = l->picture->width;
+    const uint32_t width = l->width;
     uint32_t last = ~load_pixel(row, bytes, always);
     for (uint32_t x = 0; x < width; ++x) {
         const uint32_t v = load_pixel(row + (size_t)x * bytes, bytes, always);
@@ -84,20 +84,25 @@ static inline __attribute__((always_inline)) bool list_row(pag_plan *l, const ui
     return true;
 }
 
-static bool list_colours(pag_plan *l, uint32_t always) {
-    const pagella_picture *a = l->picture;
-    const uint32_t bytes = bytes_of(a->layout);
-    for (uint32_t y = 0; y < a->height; ++y) {
-        const uint8_t *row = a->pixels + y * a->stride;
+static inline bool may_have_alpha(const pag_plan *l) {
+    return l->layout == PAGELLA_RGBA || l->layout == PAGELLA_BGRA;
+}
+
+/* Gives the first row that has too many colours, or their count. */
+static uint32_t list_colours(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows) {
+    const uint32_t bytes = bytes_of(l->layout);
+    const uint32_t always = may_have_alpha(l) ? 0U : 0xFF000000U;
+    for (uint32_t y = 0; y < rows; ++y) {
+        const uint8_t *row = pixels + y * stride;
         /* Whole rows often repeat. */
-        if (y > 0U && memcmp(row, row - a->stride, (size_t)a->width * bytes) == 0) {
+        if (y > 0U && memcmp(row, row - stride, (size_t)l->width * bytes) == 0) {
             continue;
         }
         if (!((bytes == 3U) ? list_row(l, row, always, 3) : list_row(l, row, always, 4))) {
-            return false;
+            return y;
         }
     }
-    return true;
+    return rows;
 }
 
 static uint32_t swap_ends(uint32_t v) {
@@ -122,7 +127,7 @@ static bool is_grey(const pag_plan *l) {
 }
 
 static void use_colours(pag_plan *l) {
-    const bool is_swapped = has_blue_first(l->picture->layout);
+    const bool is_swapped = has_blue_first(l->layout);
     for (uint32_t i = 0; i < l->colour_count; ++i) {
         l->colours[i] = is_swapped ? swap_ends(l->colours[i]) : l->colours[i];
     }
@@ -146,11 +151,11 @@ void pag_plan_avoid_grey(pag_plan *l) {
     }
 }
 
-static bool has_solid_alpha(const pagella_picture *a) {
-    for (uint32_t y = 0; y < a->height; ++y) {
-        const uint8_t *row = a->pixels + y * a->stride;
+static bool has_solid_alpha(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows) {
+    for (uint32_t y = 0; y < rows; ++y) {
+        const uint8_t *row = pixels + y * stride;
         uint8_t all = 255;
-        for (uint32_t x = 0; x < a->width; ++x) {
+        for (uint32_t x = 0; x < l->width; ++x) {
             all &= row[(size_t)x * 4U + 3U];
         }
         if (all != 255U) {
@@ -160,26 +165,41 @@ static bool has_solid_alpha(const pagella_picture *a) {
     return true;
 }
 
-void pag_plan_make(pag_plan *l, const pagella_picture *picture) {
-    *l = (pag_plan){.picture = picture};
-    const bool may_have_alpha = picture->layout == PAGELLA_RGBA || picture->layout == PAGELLA_BGRA;
-    if (list_colours(l, may_have_alpha ? 0U : 0xFF000000U)) {
+void pag_plan_begin(pag_plan *l, pagella_layout layout, uint32_t width) {
+    *l = (pag_plan){.layout = layout, .width = width, .has_few_colours = true, .is_opaque = true};
+}
+
+void pag_plan_look(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows) {
+    uint32_t done = 0;
+    if (l->has_few_colours) {
+        done = list_colours(l, pixels, stride, rows);
+        l->has_few_colours = done == rows;
+        for (uint32_t i = 0; !l->has_few_colours && i < l->colour_count; ++i) {
+            l->is_opaque = l->is_opaque && l->colours[i] >> 24U == 255U;
+        }
+    }
+    if (!l->has_few_colours && l->is_opaque && may_have_alpha(l)) {
+        l->is_opaque = has_solid_alpha(l, pixels + done * stride, stride, rows - done);
+    }
+}
+
+void pag_plan_end(pag_plan *l) {
+    if (l->has_few_colours) {
         use_colours(l);
-        l->row_bytes = (size_t)(((uint64_t)picture->width * l->bits + 7U) / 8U);
+        l->row_bytes = (size_t)(((uint64_t)l->width * l->bits + 7U) / 8U);
         l->step = 1;
         return;
     }
-    l->kind = (may_have_alpha && !has_solid_alpha(picture)) ? PAG_RGBA : PAG_RGB;
+    l->kind = l->is_opaque ? PAG_RGB : PAG_RGBA;
     l->bits = 8;
     l->step = pag_samples(l->kind);
-    l->row_bytes = (size_t)picture->width * l->step;
+    l->row_bytes = (size_t)l->width * l->step;
 }
 
 static inline __attribute__((always_inline)) void index_with(const pag_plan *l, const uint8_t *from, uint8_t *to,
                                                              uint32_t bytes) {
-    const uint32_t width = l->picture->width;
-    const bool may_have_alpha = l->picture->layout == PAGELLA_RGBA || l->picture->layout == PAGELLA_BGRA;
-    const uint32_t always = may_have_alpha ? 0U : 0xFF000000U;
+    const uint32_t width = l->width;
+    const uint32_t always = may_have_alpha(l) ? 0U : 0xFF000000U;
     uint32_t last = ~load_pixel(from, bytes, always);
     uint32_t index = 0;
     for (uint32_t x = 0; x < width; ++x) {
@@ -210,8 +230,8 @@ static void pack_bits(uint8_t *row, uint32_t width, uint32_t bits) {
 
 /* room is for a row of indices, which may be longer than that of the file. */
 static void index_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
-    const uint32_t width = l->picture->width;
-    const uint32_t bytes = bytes_of(l->picture->layout);
+    const uint32_t width = l->width;
+    const uint32_t bytes = bytes_of(l->layout);
     if (l->kind == PAG_GREY) {
         if (bytes == 3U) {
             for (uint32_t x = 0; x < width; ++x) {
@@ -257,9 +277,9 @@ static PAG_AVX2 uint32_t pack_quickly(const uint8_t *from, uint8_t *to, uint32_t
 
 /* Red first, and as many bytes as the file has. */
 static void pack_row(const pag_plan *l, const uint8_t *from, uint8_t *to) {
-    const uint32_t width = l->picture->width;
-    const uint32_t bytes = bytes_of(l->picture->layout);
-    const bool swaps = has_blue_first(l->picture->layout);
+    const uint32_t width = l->width;
+    const uint32_t bytes = bytes_of(l->layout);
+    const bool swaps = has_blue_first(l->layout);
     if (bytes == l->step && !swaps) {
         memcpy(to, from, l->row_bytes);
         return;
@@ -467,19 +487,19 @@ static PAG_AVX2 void filter_rows_avx2(const pag_plan *l, uint32_t count, uint8_t
 }
 #endif
 
-void pag_rows_filter(const pag_plan *l, uint32_t y, uint32_t count, uint8_t *lines, uint8_t *room) {
-    const pagella_picture *a = l->picture;
+void pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
+                     uint8_t *room) {
     for (uint32_t i = 0; i < count; ++i) {
-        const uint8_t *from = a->pixels + (y + i) * a->stride;
+        const uint8_t *from = pixels + i * stride;
         uint8_t *to = lines + i * (l->row_bytes + 1U);
         to[0] = PAG_NONE;
-        if (l->colour_count != 0U && l->kind != PAG_RGB && l->kind != PAG_RGBA) {
+        if (l->has_few_colours) {
             index_row(l, from, to + 1, room);
         } else {
             pack_row(l, from, to + 1);
         }
     }
-    if (l->kind != PAG_RGB && l->kind != PAG_RGBA) {
+    if (l->has_few_colours) {
         return;
     }
 #if PAG_X86

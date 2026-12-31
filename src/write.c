@@ -26,6 +26,7 @@ typedef struct piece {
 } piece;
 
 typedef struct job {
+    const pagella_picture *picture;
     pag_plan plan;
     const pagella_extras *extras;
     uint32_t piece_rows, count;
@@ -71,8 +72,8 @@ static bool write_head(job *j) {
     memcpy(to, signature, PAG_SIGNATURE);
     to += PAG_SIGNATURE;
     uint8_t *p = to + PAG_CHUNK_HEAD;
-    pag_store_number(p, l->picture->width);
-    pag_store_number(p + 4, l->picture->height);
+    pag_store_number(p, j->picture->width);
+    pag_store_number(p + 4, j->picture->height);
     const uint8_t rest[5] = {(uint8_t)l->bits, (uint8_t)l->kind, 0, 0, 0};
     memcpy(p + 8, rest, sizeof rest);
     to += pag_end_chunk(to, "IHDR", 13);
@@ -143,11 +144,11 @@ static void piece_task(void *context, uint32_t worker, uint32_t index) {
     job *j = context;
     const bool is_last = index + 1U == j->count;
     const uint32_t y = index * j->piece_rows;
-    const uint32_t rows = is_last ? j->plan.picture->height - y : j->piece_rows;
+    const uint32_t rows = is_last ? j->picture->height - y : j->piece_rows;
     uint8_t *bytes = j->memory + worker * j->share + PAG_DEFLATE_AROUND;
     uint8_t *chunk = bytes - PAG_DEFLATE_AROUND + lines_room(j);
     uint8_t *row = chunk + coded_room(j);
-    pag_rows_filter(&j->plan, y, rows, bytes, row);
+    pag_rows_filter(&j->plan, j->picture->pixels + y * j->picture->stride, j->picture->stride, rows, bytes, row);
     uint8_t *to = chunk + PAG_CHUNK_HEAD;
     if (index == 0U) { /* a window of 32 KiB, coded quickly */
         *to++ = 0x78;
@@ -171,7 +172,7 @@ static bool write_end(job *j) {
         uint32_t adler = 1;
         for (uint32_t i = 0; i < j->count; ++i) {
             const uint32_t y = i * j->piece_rows;
-            const uint32_t left = j->plan.picture->height - y;
+            const uint32_t left = j->picture->height - y;
             const uint32_t rows = (left < j->piece_rows) ? left : j->piece_rows;
             adler = pag_adler_join(adler, j->adlers[i], (uint64_t)rows * j->line);
         }
@@ -201,12 +202,12 @@ static bool write_pieces(job *j, uint32_t threads) {
 }
 
 static pagella_status write_file(job *j, uint32_t asked) {
-    const uint32_t height = j->plan.picture->height;
+    const uint32_t height = j->picture->height;
     j->line = j->plan.row_bytes + 1U;
     const size_t rows = PIECE_BYTES / j->line;
     j->piece_rows = (rows == 0U) ? 1U : (rows < height) ? (uint32_t)rows : height;
     j->count = (height - 1U) / j->piece_rows + 1U;
-    const size_t row = (j->plan.row_bytes > j->plan.picture->width) ? j->plan.row_bytes : j->plan.picture->width;
+    const size_t row = (j->plan.row_bytes > j->picture->width) ? j->plan.row_bytes : j->picture->width;
     j->share = (lines_room(j) + coded_room(j) + row + PAG_DEFLATE_AROUND + 63U) & ~(size_t)63U;
     const uint32_t threads = pag_threads_for((uint64_t)height * j->line, asked, j->count);
     j->room = HEAD_ROOM + pag_extras_bound(j->extras) + coded_room(j);
@@ -251,7 +252,10 @@ pagella_status pagella_write(const pagella_picture *picture, const pagella_optio
         return PAGELLA_NO_MEMORY;
     }
     j->extras = extras;
-    pag_plan_make(&j->plan, picture);
+    j->picture = picture;
+    pag_plan_begin(&j->plan, picture->layout, picture->width);
+    pag_plan_look(&j->plan, picture->pixels, picture->stride, picture->height);
+    pag_plan_end(&j->plan);
     if (extras != NULL && extras->icc_size != 0U) {
         pag_plan_avoid_grey(&j->plan); /* the profile is one for colours */
     }

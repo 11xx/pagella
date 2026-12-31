@@ -151,7 +151,7 @@ static void spoil_key(bytes *b) {
 
 /* As red, green, blue and alpha, with as many bits as the file has, but at least 8. */
 static uint8_t *read_theirs(bytes *b, uint32_t w, uint32_t h, int is_wide) {
-    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, say_nothing);
     png_infop info = png_create_info_struct(png);
     CHECK(png != NULL && info != NULL);
     if (setjmp(png_jmpbuf(png)) != 0) {
