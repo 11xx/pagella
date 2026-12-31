@@ -1,5 +1,5 @@
 /* limits: the most bytes that reading may take beside file and pixels, for every way to read and for limits that are
- * just enough and just not. Built with malloc and its kin wrapped. */
+ * just enough and just not. Requests that the system refuses are told apart. Built with malloc and its kin wrapped. */
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +15,7 @@ enum {
 };
 
 static _Atomic size_t taken, most_taken;
+static _Atomic int left; /* requests until one fails; below 0 none does */
 
 void *__real_malloc(size_t size);
 void __real_free(void *memory);
@@ -24,7 +25,10 @@ void *__wrap_realloc(void *old, size_t size);
 void __wrap_free(void *memory);
 
 void *__wrap_malloc(size_t size) {
-    uint8_t *block = __real_malloc(FRONT + size);
+    uint8_t *block = NULL;
+    if (atomic_load(&left) < 0 || atomic_fetch_sub(&left, 1) != 0) {
+        block = __real_malloc(FRONT + size);
+    }
     if (block == NULL) {
         return NULL;
     }
@@ -135,6 +139,7 @@ static pagella_status read_somehow(const file *f, uint32_t way, const pagella_op
 }
 
 int main(void) {
+    atomic_store(&left, -1);
     for (uint32_t way = 0; way < 6U; ++way) {
         const file f = write_file(way == 5U);
         const size_t before = atomic_load(&taken);
@@ -151,6 +156,15 @@ int main(void) {
             read += (status == PAGELLA_OK) ? 1U : 0U;
         }
         CHECK(read > 20U && atomic_load(&taken) == before);
+        /* There is a limit, but it is the system that has no more. */
+        const pagella_options options = {.memory = 100000000};
+        for (int n = 0, is_over = 0; is_over == 0; ++n) {
+            atomic_store(&left, n);
+            const pagella_status status = read_somehow(&f, way, &options);
+            is_over = atomic_load(&left) >= 0;
+            atomic_store(&left, -1);
+            CHECK(status == PAGELLA_NO_MEMORY || status == PAGELLA_OK);
+        }
         pagella_free(f.at);
     }
     printf("no way to read takes more than it may\n");

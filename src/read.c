@@ -36,6 +36,7 @@ typedef struct job {
     uint8_t *pixels;
     size_t stride;
     size_t memory; /* that may still be taken */
+    pagella_status too_much; /* what to say when more is needed: only the caller's own limit is one */
     /* Rows for a sink take turns in the pixels, behind the last one of those before. Null for a picture in memory. */
     const pagella_rows_sink *sink;
     uint32_t given; /* rows that the sink has */
@@ -333,7 +334,10 @@ static pagella_status read_in_order(job *j) {
         all.pixels = NULL;
     }
     const needs n = needs_of(j, &all);
-    uint8_t *memory = (n.all <= j->memory) ? malloc((size_t)n.all) : NULL;
+    if (n.all > j->memory) {
+        return j->too_much;
+    }
+    uint8_t *memory = malloc((size_t)n.all);
     if (memory == NULL) {
         return PAGELLA_NO_MEMORY;
     }
@@ -567,20 +571,23 @@ uint64_t pag_memory_limit(const pag_head *h, const pagella_options *options) {
     return (usual < SIZE_MAX) ? usual : SIZE_MAX;
 }
 
+static void set_limit(job *j, const pagella_options *options) {
+    j->memory = (size_t)pag_memory_limit(&j->head, options);
+    j->too_much = (options != NULL && options->memory != 0U) ? PAGELLA_TOO_LARGE : PAGELLA_NO_MEMORY;
+}
+
 pagella_status pag_read_stream(const pag_head *head, const uint8_t *data, size_t size, const pagella_options *options,
                                pagella_layout layout, uint8_t *pixels, size_t stride) {
     job j = {.file = data, .size = size, .is_stream = true, .head = *head, .pixels = pixels, .stride = stride};
-    j.memory = (size_t)pag_memory_limit(head, options);
+    set_limit(&j, options);
     if (!pag_form_make(&j.form, &j.head, layout)) {
         return PAGELLA_UNSUPPORTED;
     }
-    const pagella_status status = read_in_order(&j);
-    return (status == PAGELLA_NO_MEMORY && options->memory != 0U) ? PAGELLA_TOO_LARGE : status;
+    return read_in_order(&j);
 }
 
 static pagella_status read_pixels(job *j, const pagella_options *options, uint8_t *pixels, size_t stride) {
-    const size_t limit = (options != NULL) ? options->memory : 0U;
-    j->memory = (size_t)pag_memory_limit(&j->head, options);
+    set_limit(j, options);
     j->pixels = pixels;
     j->stride = stride;
     /* The form points into its own job. */
@@ -594,9 +601,12 @@ static pagella_status read_pixels(job *j, const pagella_options *options, uint8_
     }
     if (j->sink != NULL) { /* an interlaced picture is only known at its end */
         const uint64_t rows = j->head.is_interlaced ? j->head.height : GIVEN / stride + 2U;
-        j->pixels = (rows <= j->memory / stride) ? malloc((size_t)rows * stride) : NULL;
+        if (rows > j->memory / stride) {
+            return j->too_much;
+        }
+        j->pixels = malloc((size_t)rows * stride);
         if (j->pixels == NULL) {
-            return (limit != 0U) ? PAGELLA_TOO_LARGE : PAGELLA_NO_MEMORY;
+            return PAGELLA_NO_MEMORY;
         }
         j->memory -= (size_t)rows * stride;
     }
@@ -607,7 +617,7 @@ static pagella_status read_pixels(job *j, const pagella_options *options, uint8_
         }
         free(j->pixels);
     }
-    return (status == PAGELLA_NO_MEMORY && limit != 0U) ? PAGELLA_TOO_LARGE : status;
+    return status;
 }
 
 pagella_status pagella_read(const uint8_t *file, size_t size, const pagella_options *options, pagella_layout layout,
