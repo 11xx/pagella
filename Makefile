@@ -3,14 +3,16 @@ CC ?= cc
 CFLAGS ?= -O3 -g
 OUT ?= build
 PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
 LIBDIR ?= $(PREFIX)/lib
 INCLUDEDIR ?= $(PREFIX)/include
 PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
 VERSION := $(shell cat VERSION)
 
 # macOS hides the number of processors from programs that ask for POSIX alone.
-STRICT = -std=c11 -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes \
-         -Wmissing-prototypes -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 -Wimplicit-fallthrough
+STRICT = -std=c11 -D_POSIX_C_SOURCE=200809L -D_DARWIN_C_SOURCE -Wall -Wextra -Wpedantic -Wshadow -Wconversion \
+         -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 \
+         -Wimplicit-fallthrough
 # Compilers that join a product and a sum round once and not twice, and the files would depend on that.
 FLAGS = $(STRICT) $(CFLAGS) $(WERROR) -ffp-contract=off -Iinclude -Isrc -fvisibility=hidden -pthread -MMD -MP
 SANITIZERS = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
@@ -26,6 +28,22 @@ $(LIBRARY): $(OBJECTS)
 $(OUT)/src/%.o: src/%.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(FLAGS) -fPIC -c $< -o $@
+
+# The same library for programs that find it when they start. Other names than the public ones stay inside, and the file
+# is named after the first two numbers of the version, which say when programs have to be built again.
+SHARED = libpagella.so.$(VERSION)
+SONAME = libpagella.so.$(word 1,$(subst ., ,$(VERSION))).$(word 2,$(subst ., ,$(VERSION)))
+shared: $(OUT)/$(SHARED)
+$(OUT)/$(SHARED): $(patsubst src/%.c,$(OUT)/shared/%.o,$(wildcard src/*.c))
+	$(CC) $(CFLAGS) -shared -pthread -Wl,-soname,$(SONAME) -Wl,-z,defs $(LDFLAGS) $^ -lm -o $@
+$(OUT)/shared/%.o: src/%.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) -include src/shared.h -fPIC -c $< -o $@
+
+# The command line tool, which the library does not need.
+tool: $(OUT)/pagella
+$(OUT)/pagella: $(wildcard tools/*.[ch]) $(LIBRARY) Makefile
+	$(CC) $(filter-out -MMD -MP,$(FLAGS)) $(filter %.c,$^) $(LIBRARY) -lm -o $@
 
 # These compare with libpng, which the library does not need.
 $(OUT)/tests/%: tests/%.c $(LIBRARY) Makefile
@@ -49,8 +67,9 @@ EXTRAS_COUNT ?= 1000
 DEEP_COUNT ?= 1000
 ROWS_COUNT ?= 60
 MOVING_COUNT ?= 300
-test: $(OUT)/kinds.txt $(OUT)/random.txt $(OUT)/damage.txt $(OUT)/no_memory.txt $(OUT)/calls.txt $(OUT)/extras.txt \
-    $(OUT)/deep.txt $(OUT)/rows.txt $(OUT)/moving.txt
+# The linker of macOS cannot put itself between a program and malloc.
+TESTS = kinds random damage calls extras deep rows moving $(if $(filter Darwin,$(shell uname)),,no_memory)
+test: $(TESTS:%=$(OUT)/%.txt)
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
 $(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)
@@ -87,6 +106,14 @@ check-threads:
 check-header:
 	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pagella.h
 
+# Makes small pictures smaller with the tool, and gives it some that it has to leave alone or refuse.
+check-tool: tool
+	ASAN_OPTIONS=allocator_may_return_null=1 python3 tests/check_tool.py $(OUT)/pagella
+
+# Installs all into a folder of its own, and builds a program against each library there.
+check-install:
+	tests/check_install.sh $(OUT)/installed "$(MAKE)" "$(CC)"
+
 # Lets clang's libFuzzer look for files that reach new code, for this many seconds.
 FUZZ_SECONDS ?= 600
 fuzz:
@@ -113,19 +140,29 @@ install: $(LIBRARY) $(OUT)/pagella.pc
 	install -m 644 $(LIBRARY) $(DESTDIR)$(LIBDIR)/
 	install -m 644 $(OUT)/pagella.pc $(DESTDIR)$(PKGCONFIGDIR)/
 
+install-shared: shared
+	install -d $(DESTDIR)$(LIBDIR)
+	install -m 755 $(OUT)/$(SHARED) $(DESTDIR)$(LIBDIR)/
+	ln -sf $(SHARED) $(DESTDIR)$(LIBDIR)/$(SONAME)
+	ln -sf $(SONAME) $(DESTDIR)$(LIBDIR)/libpagella.so
+
+install-tool: tool
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 755 $(OUT)/pagella $(DESTDIR)$(BINDIR)/
+
 $(OUT)/pagella.pc: pagella.pc.in VERSION Makefile always
 	@mkdir -p $(@D)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|' \
 	    -e 's|@VERSION@|$(VERSION)|' $< > $@
 
 format:
-	clang-format -i $(wildcard include/*.h src/*.[ch] tests/*.[ch])
+	clang-format -i $(wildcard include/*.h src/*.[ch] tests/*.[ch] tools/*.[ch])
 
 clean:
 	rm -rf $(OUT)
 
--include $(OBJECTS:.o=.d) $(wildcard $(OUT)/tests/*.d)
+-include $(OBJECTS:.o=.d) $(wildcard $(OUT)/shared/*.d) $(wildcard $(OUT)/tests/*.d)
 .SECONDARY:
 
-.PHONY: all try test check check-strict check-sanitized check-plain check-threads check-header fuzz race install \
-    format clean always
+.PHONY: all shared tool check-tool check-install install-shared install-tool try test check check-strict \
+    check-sanitized check-plain check-threads check-header fuzz race install format clean always
