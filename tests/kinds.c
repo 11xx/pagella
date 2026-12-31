@@ -166,7 +166,8 @@ static uint8_t *read_theirs(bytes *b, uint32_t w, uint32_t h, int is_wide) {
     png_set_expand(png);
     png_set_gray_to_rgb(png);
     png_set_add_alpha(png, 0xFFFF, PNG_FILLER_AFTER);
-    if (is_wide) {
+    const uint16_t one = 1;
+    if (is_wide && *(const uint8_t *)&one == 1U) { /* the machine has the lowest byte first */
         png_set_swap(png);
     }
     (void)png_set_interlace_handling(png);
