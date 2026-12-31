@@ -8,7 +8,7 @@
 4. **Prices.** Between those long copies, the cheapest way through up to 1 KiB is found, step by step from the front: each byte is reached by a literal or by one of the short copies that end there, whichever makes the way shorter. What literals, lengths and distances cost is estimated from those that were written before, so that one pass is enough. Where copies save hardly anything, as in most photographs, only one stretch of sixteen is searched. (`steps.c`)
 5. **Codes.** After 20,000 symbols a new block begins, with codes that fit it. Small pictures use the codes that every reader knows when describing better ones would take more. (`deflate.c`)
 
-The filtered rows are cut into pieces of 256 KiB. Each is coded by itself, on any thread, and refers to nothing before it. That makes files 0.6% larger. The pieces are the same for any number of threads, and so is the file.
+The filtered rows are cut into pieces of 256 KiB, or of a sixteenth of all rows up to a megabyte. Each is coded by itself, on any thread, and refers to nothing before it. That makes files about 1% larger. The pieces are the same for any number of threads, and so is the file.
 
 A piece that is done before the ones in front of it is copied and waits. No thread gets more than a few pieces ahead, so the memory does not grow with the picture. (`pieces_out.c`)
 

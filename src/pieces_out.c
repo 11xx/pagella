@@ -11,8 +11,9 @@
 #include "threads.h"
 
 enum {
-    PIECE_BYTES = 256 * 1024,
-    LARGE_PIECE_BYTES = 1024 * 1024, /* when size counts more than time */
+    PIECE_BYTES = 256 * 1024, /* at least, */
+    LARGE_PIECE_BYTES = 1024 * 1024, /* and at most, or when size counts more than time */
+    PIECES = 16, /* large pictures have at least so many, enough for threads */
     WAITING = 4, /* pieces for each thread that may be done before the ones in front of them */
     NUMBER = 4, /* bytes in front of the pixels of a later frame */
 };
@@ -231,9 +232,17 @@ static pagella_status run(job *j, pag_pool *pool) {
     return j->status;
 }
 
+/* Large pieces make files smaller, but give threads less to share. */
+static size_t bytes_of_piece(const pag_pieces *p, uint64_t all) {
+    if (p->is_thorough || all / PIECES >= LARGE_PIECE_BYTES) {
+        return LARGE_PIECE_BYTES;
+    }
+    return (all / PIECES > PIECE_BYTES) ? (size_t)(all / PIECES) : PIECE_BYTES;
+}
+
 pagella_status pag_pieces_write(const pag_pieces *p, uint32_t *chunks) {
     job j = {.p = p, .line = p->plan->row_bytes + 1U, .adler = 1};
-    const size_t rows = (p->is_thorough ? LARGE_PIECE_BYTES : PIECE_BYTES) / j.line;
+    const size_t rows = bytes_of_piece(p, (uint64_t)p->height * j.line) / j.line;
     j.piece_rows = (rows == 0U) ? 1U : (rows < p->height) ? (uint32_t)rows : p->height;
     j.count = (p->height - 1U) / j.piece_rows + 1U;
     if (p->source != NULL) {
