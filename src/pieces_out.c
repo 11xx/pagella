@@ -14,6 +14,7 @@ enum {
     PIECE_BYTES = 256 * 1024, /* at least, */
     LARGE_PIECE_BYTES = 1024 * 1024, /* and at most, or when size counts more than time */
     PIECES = 16, /* large pictures have at least so many, enough for threads */
+    SLOWER = 2, /* writing takes longer than reading, so a thread pays for so many times fewer bytes */
     WAITING = 4, /* pieces for each thread that may be done before the ones in front of them */
     NUMBER = 4, /* bytes in front of the pixels of a later frame */
 };
@@ -252,7 +253,7 @@ pagella_status pag_pieces_write(const pag_pieces *p, uint32_t *chunks) {
     const size_t coded = coded_room(&j) * (p->is_thorough ? 2U : 1U);
     const size_t share = lines_room(&j) + pag_rows_room(p->plan) + coded + j.piece_rows * j.given;
     j.share = (share + 2U * PAG_DEFLATE_AROUND - 1U) & ~(size_t)(PAG_DEFLATE_AROUND - 1);
-    const uint32_t threads = pag_threads_for((uint64_t)p->height * j.line, p->threads, j.count);
+    const uint32_t threads = pag_threads_for(SLOWER * (uint64_t)p->height * j.line, p->threads, j.count);
     j.places = threads * WAITING;
     j.memory = malloc(threads * j.share);
     j.waiting = calloc(j.places, sizeof *j.waiting);
