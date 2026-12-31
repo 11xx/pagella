@@ -18,15 +18,16 @@ static uint32_t any(uint32_t below) {
     return (uint32_t)((state >> 33U) % below);
 }
 
-/* Rows of small numbers, of few colours, or of a pattern that would go on behind the end. */
+/* Rows of small numbers that may end in equal ones, of few colours, or of a pattern that would go on behind the end. */
 static void draw(uint8_t *p, size_t size, size_t line, size_t step) {
     const uint32_t kind = any(4);
     const uint32_t few = 1U + any(9);
     const uint32_t period = 1U + any(3000);
+    const size_t noisy = size - ((any(2) != 0U) ? any(40) : 0U) % size;
     for (size_t i = 0; i < size + PAG_DEFLATE_AROUND; ++i) {
         const uint8_t noise = (uint8_t)(any(few) - few / 2U);
         const uint8_t before = (i >= step) ? p[i - step] : 0U;
-        p[i] = (kind == 0U)   ? noise
+        p[i] = (kind == 0U)   ? ((i < noisy) ? noise : 0U)
                : (kind == 1U) ? ((any(few + 2U) != 0U) ? before : (uint8_t)any(256))
                : (kind == 2U) ? ((i >= period) ? p[i - period] : (uint8_t)any(256))
                               : ((any(3) == 0U && i >= line) ? p[i - line] : noise);

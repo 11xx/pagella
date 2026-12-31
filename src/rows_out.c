@@ -5,6 +5,7 @@
 
 #include "cpu.h"
 #include "little.h"
+#include "prefix_code.h"
 #include "unfilter.h"
 
 #if PAG_X86
@@ -15,6 +16,16 @@ enum {
     MOST_COLOURS = 256,
     SMALL_STEP = 12, /* up to this, a sample differs little from the one before */
     SMALL_DEEP_STEP = 12 * 257, /* and one of 16 bits */
+    LARGE = 32, /* numbers from here on take equally many bits, as far as filters are concerned */
+    /* Pieces with fewer or more small changes than these, of 16, need no estimate. */
+    LEAST_SOFT = 6,
+    SURELY_SOFT = 15,
+    LOOKED_BYTES = 48 * 1024, /* of a long piece */
+    PART_ROWS = 8,
+    COUNTED_ROWS = 4, /* one of so many tells how soft a long piece is */
+    SEEN_BITS = 12,
+    RUN_PRICE = 4 * 16, /* sixteenths of a bit */
+    SEEN_PRICE = 6 * 16,
     SAMPLED = 32, /* of so many bytes, eight are looked at to choose a filter */
 };
 
@@ -436,32 +447,100 @@ static inline __attribute__((always_inline)) wide16 guess(pag_filter filter, con
     return (wide16){0};
 }
 
-/*
- * Screens repeat exact pixels, which copies find best in rows without a filter. In photographs and slopes most bytes
- * that differ from both neighbours differ by little, and there a filter leaves small numbers.
- */
-static inline __attribute__((always_inline)) bool is_soft(const uint8_t *restrict row, const uint8_t *restrict above,
-                                                          size_t size, size_t step) {
-    size_t changed = 0;
-    size_t small = 0;
+/* How many bytes differ from both neighbours, and how many of them by little. */
+typedef struct changes {
+    size_t all, small;
+} changes;
+
+static inline __attribute__((always_inline)) void
+count_changes(const uint8_t *restrict row, const uint8_t *restrict above, size_t size, size_t step, changes *c) {
     for (size_t i = step; i < size;) {
         const size_t end = (size - i < 240U) ? size : i + 240U;
-        uint8_t part_changed = 0;
+        uint8_t part_all = 0;
         uint8_t part_small = 0;
         for (; i < end; ++i) {
             const uint8_t left = row[i - step];
             const uint8_t differs = (row[i] != left) & (row[i] != above[i]);
             const uint8_t far = (uint8_t)(row[i] - left + SMALL_STEP);
-            part_changed = (uint8_t)(part_changed + differs);
+            part_all = (uint8_t)(part_all + differs);
             part_small = (uint8_t)(part_small + (differs & (far <= 2 * SMALL_STEP)));
         }
-        changed += part_changed;
-        small += part_small;
+        c->all += part_all;
+        c->small += part_small;
     }
-    return small * 2U > changed && small * 64U > size;
 }
 
-/* The same for samples of two bytes, whose lower ones hardly ever equal a neighbour. */
+/* The first bytes of a pixel, up to eight. */
+static inline uint64_t load_bytes(const uint8_t *p, uint32_t bytes) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return pag_little64(v) << (64U - 8U * bytes);
+}
+
+/* A place in the table for each pair of pixels, which keeps a part of its key. */
+typedef struct sight {
+    uint16_t seen[1 << SEEN_BITS];
+    uint32_t freq[256]; /* of bytes in pixels that neither repeat a neighbour nor have been seen */
+    uint32_t total;
+    uint64_t bits;
+} sight;
+
+/* Looks at pixels of a row from x to end, in bytes. A run of a neighbour or of pairs costs something where it begins. */
+static inline __attribute__((always_inline)) void look_at(sight *s, const uint8_t *row, size_t line, bool is_first,
+                                                          size_t x, size_t end, uint32_t step) {
+    const uint32_t pair = (2U * step < 8U) ? 2U * step : 8U;
+    uint64_t before = load_bytes(row + x - step, step);
+    enum { NO_RUN, LEFT, ABOVE, SEEN } run = NO_RUN;
+    for (; x < end; x += step) {
+        const uint64_t here = load_bytes(row + x, step);
+        const uint32_t was = run;
+        if (here == before) {
+            run = LEFT;
+        } else if (!is_first && here == load_bytes(row + x - line, step)) {
+            run = ABOVE;
+        } else {
+            const uint64_t key = load_bytes(row + x, pair) * UINT64_C(0x9E3779B97F4A7C15);
+            uint16_t *place = &s->seen[key >> (64 - SEEN_BITS)];
+            const uint16_t tag = (uint16_t)(key >> 32U | 1U);
+            run = (*place == tag) ? SEEN : NO_RUN;
+            *place = tag;
+            for (uint32_t k = 0; run == NO_RUN && k < step; ++k) {
+                s->freq[row[x + k]] += 1U;
+                s->total += 1U;
+            }
+            s->bits += (run == SEEN) ? SEEN_PRICE : 0U;
+        }
+        s->bits += (run != NO_RUN && run != was) ? RUN_PRICE : 0U;
+        before = here;
+    }
+}
+
+/*
+ * About what rows will take, in sixteenths of a bit. Of long pieces only some parts are looked at, a few rows high and
+ * each further to the right than the one above.
+ */
+static inline __attribute__((always_inline)) uint64_t estimate(const uint8_t *lines, uint32_t count, size_t line,
+                                                               uint32_t step) {
+    sight s = {0};
+    const size_t pixels = (line - 1U) / step - 1U; /* but for the last one, which has no pair */
+    const size_t parts = 1U + count * line / LOOKED_BYTES;
+    for (uint32_t y = 0; y < count; ++y) {
+        const size_t part = y / PART_ROWS % parts;
+        const size_t from = 1U + part * pixels / parts; /* the first pixel has none to its left */
+        const size_t end = 1U + (part + 1U) * pixels / parts;
+        if (from * step < end * step && pixels > 1U) {
+            look_at(&s, lines + y * line + 1U, line, y == 0U, from * step, (end < pixels ? end : pixels) * step, step);
+        }
+    }
+    for (uint32_t i = 0; i < 256U; ++i) {
+        s.bits += (s.freq[i] != 0U)
+                      ? (uint64_t)s.freq[i] * (uint32_t)(pag_logarithm(s.total) - pag_logarithm(s.freq[i]))
+                      : 0U;
+    }
+    return s.bits;
+}
+
+/* Whether most samples of two bytes that change do so by little. Their lower bytes hardly ever equal a neighbour. */
 static inline __attribute__((always_inline)) bool
 is_deep_soft(const uint8_t *restrict row, const uint8_t *restrict above, size_t size, size_t step) {
     uint32_t changed = 0;
@@ -487,7 +566,9 @@ static inline __attribute__((always_inline)) pag_filter pick(const uint8_t *row,
             const near around = load_near(row, above, i, step);
             for (int f = PAG_SUB; f < PAG_FILTERS; ++f) {
                 const wide16 rest = (here - guess((pag_filter)f, &around)) << 8 >> 8;
-                sum[f] += size_of(&rest);
+                const wide16 number = size_of(&rest);
+                const wide16 is_large = number > LARGE;
+                sum[f] += (number & ~is_large) | (LARGE & is_large);
             }
         }
         for (int f = PAG_SUB; f < PAG_FILTERS; ++f) {
@@ -541,20 +622,29 @@ filter_row(pag_filter filter, const uint8_t *row, const uint8_t *above, uint8_t 
     }
 }
 
-static inline __attribute__((always_inline)) void filter_rows(const pag_plan *l, uint32_t count, uint8_t *lines,
+static inline __attribute__((always_inline)) void filter_in_place(pag_filter filter, uint8_t *row, bool is_first,
+                                                                  size_t size, size_t step, uint8_t *room) {
+    if (filter != PAG_NONE) {
+        const uint8_t behind = row[size]; /* the next row's filter */
+        memcpy(room, row, size);
+        filter_row(filter, room, is_first ? room : row - size - 1U, row, size, step);
+        row[size] = behind;
+    }
+}
+
+/* Whether deep rows want a filter is decided for each one. */
+static inline __attribute__((always_inline)) void filter_deep(const pag_plan *l, uint32_t count, uint8_t *lines,
                                                               uint8_t *room) {
     const size_t size = l->row_bytes;
     const size_t line = size + 1U;
-    const size_t step = l->step;
-    const bool is_deep = l->bits == 16U;
     pag_filter last = PAG_NONE;
     memset(room, 0, size); /* is above the first row, whose filter does not look up */
     for (uint32_t y = 0; y < count; ++y) {
         uint8_t *row = lines + y * line + 1U;
         const uint8_t *above = (y == 0U) ? room : row - line;
         pag_filter filter = PAG_NONE;
-        if (is_deep ? is_deep_soft(row, above, size, step) : is_soft(row, above, size, step)) {
-            filter = (y == 0U) ? PAG_SUB : pick(row, above, size, step, is_deep);
+        if (is_deep_soft(row, above, size, l->step)) {
+            filter = (y == 0U) ? PAG_SUB : pick(row, above, size, l->step, true);
         } else if (last != PAG_NONE && memcmp(row, above, size) == 0) {
             /* It repeats the one above only while that has no filter. Otherwise it becomes zeros. */
             filter = PAG_UP;
@@ -563,19 +653,62 @@ static inline __attribute__((always_inline)) void filter_rows(const pag_plan *l,
         last = filter;
     }
     for (uint32_t y = count; y-- > 0U;) { /* from the bottom up, so that the row above still has its pixels */
-        uint8_t *row = lines + y * line + 1U;
-        if (row[-1] != PAG_NONE) {
-            const uint8_t behind = row[size]; /* the next row's filter */
-            memcpy(room, row, size);
-            filter_row((pag_filter)row[-1], room, (y == 0U) ? room : row - line, row, size, step);
-            row[size] = behind;
-        }
+        filter_in_place((pag_filter)lines[y * line], lines + y * line + 1U, y == 0U, size, l->step, room);
     }
 }
 
+/* Filters all rows, each as it suits it best. */
+static inline __attribute__((always_inline)) void filter_all(const pag_plan *l, uint32_t count, uint8_t *lines,
+                                                             uint8_t *room) {
+    const size_t size = l->row_bytes;
+    const size_t line = size + 1U;
+    for (uint32_t y = count; y-- > 0U;) {
+        uint8_t *row = lines + y * line + 1U;
+        row[-1] = (uint8_t)((y == 0U) ? PAG_SUB : pick(row, row - line, size, l->step, false));
+        filter_in_place((pag_filter)row[-1], row, y == 0U, size, l->step, room);
+    }
+}
+
+/* How many of the bytes that change do so by little, of 16. Of long pieces only some rows are looked at. */
+static inline __attribute__((always_inline)) uint32_t softness(const pag_plan *l, uint32_t count, const uint8_t *lines,
+                                                               uint8_t *room) {
+    const size_t line = l->row_bytes + 1U;
+    changes c = {0};
+    memset(room, 0, l->row_bytes);
+    count_changes(lines + 1, room, l->row_bytes, l->step, &c);
+    for (uint32_t y = 1; y < count; y += (count >= 4U * COUNTED_ROWS) ? COUNTED_ROWS : 1U) {
+        const uint8_t *row = lines + y * line + 1U;
+        count_changes(row, row - line, l->row_bytes, l->step, &c);
+    }
+    return (c.all == 0U) ? 0U : (uint32_t)(16U * c.small / c.all);
+}
+
+/*
+ * Screens and drawings repeat exact pixels, which copies find best in rows without a filter. In photographs and slopes
+ * hardly anything repeats, and there a filter leaves small numbers. A piece gets one or the other for all of its rows;
+ * where it is not plain to see which, both are tried. False when the rows have to be filled again without a filter.
+ */
+static inline __attribute__((always_inline)) bool filter_rows(const pag_plan *l, uint32_t count, uint8_t *lines,
+                                                              uint8_t *room) {
+    if (l->bits == 16U) {
+        filter_deep(l, count, lines, room);
+        return true;
+    }
+    const uint32_t soft = softness(l, count, lines, room);
+    if (soft < LEAST_SOFT) {
+        return true;
+    }
+    const size_t line = l->row_bytes + 1U;
+    /* Indices are always close to each other when there are few. */
+    const bool is_sure = soft >= SURELY_SOFT && l->step > 1U;
+    const uint64_t plain = is_sure ? 0U : estimate(lines, count, line, l->step);
+    filter_all(l, count, lines, room);
+    return is_sure || estimate(lines, count, line, l->step) / 20U * 21U < plain;
+}
+
 #if PAG_X86
-static PAG_AVX2 void filter_rows_avx2(const pag_plan *l, uint32_t count, uint8_t *lines, uint8_t *room) {
-    filter_rows(l, count, lines, room);
+static PAG_AVX2 bool filter_rows_avx2(const pag_plan *l, uint32_t count, uint8_t *lines, uint8_t *room) {
+    return filter_rows(l, count, lines, room);
 }
 #endif
 
@@ -601,23 +734,28 @@ size_t pag_rows_room(const pag_plan *l) {
     return row + PAG_ROWS_BEHIND + ((l->is_deep && l->has_few_colours) ? (size_t)l->width * 4U + PAG_ROWS_BEHIND : 0U);
 }
 
-bool pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
-                     uint8_t *room) {
+static bool fill_rows(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
+                      uint8_t *room) {
     bool is_fine = true;
     for (uint32_t i = 0; i < count; ++i) {
         uint8_t *to = lines + i * (l->row_bytes + 1U);
         to[0] = PAG_NONE;
         is_fine = fill_row(l, pixels + i * stride, to + 1, room) && is_fine;
     }
-    if (l->has_few_colours && !(l->is_deep && l->kind == PAG_GREY)) {
+    return is_fine;
+}
+
+bool pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
+                     uint8_t *room) {
+    const bool is_fine = fill_rows(l, pixels, stride, count, lines, room);
+    if (l->bits < 8U) { /* nothing is small where several pixels share a byte */
         return is_fine;
     }
 #if PAG_X86
-    if (pag_cpu_has_avx2()) {
-        filter_rows_avx2(l, count, lines, room);
-        return is_fine;
-    }
+    const bool is_done =
+        pag_cpu_has_avx2() ? filter_rows_avx2(l, count, lines, room) : filter_rows(l, count, lines, room);
+#else
+    const bool is_done = filter_rows(l, count, lines, room);
 #endif
-    filter_rows(l, count, lines, room);
-    return is_fine;
+    return is_done ? is_fine : fill_rows(l, pixels, stride, count, lines, room);
 }
