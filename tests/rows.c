@@ -28,6 +28,7 @@ typedef struct drawn {
 static bool draw_rows(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
     drawn *d = context;
     const uint32_t bytes = bytes_of(d->rows.layout);
+    const uint32_t turn = looks[d->rows.layout].bits == 16U && !is_little(); /* the same samples in all orders */
     CHECK(first_row == d->next && rows > 0U && rows <= d->rows.height - first_row);
     CHECK(stride >= (size_t)d->rows.width * bytes);
     d->calls += 1U;
@@ -45,7 +46,7 @@ static bool draw_rows(void *context, uint32_t first_row, uint32_t rows, uint8_t 
                 continue;
             }
             for (uint32_t k = 0; k < bytes; ++k) {
-                row[(size_t)x * bytes + k] = (uint8_t)(x / 3U + y / 2U * k + noise);
+                row[(size_t)x * bytes + (k ^ turn)] = (uint8_t)(x / 3U + y / 2U * k + noise);
             }
         }
     }
@@ -105,7 +106,7 @@ static uint64_t go_through(uint64_t sum) {
     d.rows.height = is_long != 0U ? (9U << 20U) / (d.rows.width * bytes_each) + any(300) : 1U + any(300);
     static uint8_t set[SET * 8];
     for (size_t i = 0; i < sizeof set; ++i) {
-        set[i] = (uint8_t)any(256);
+        set[i ^ (looks[d.rows.layout].bits == 16U && !is_little())] = (uint8_t)any(256);
     }
     const uint32_t is_told = any(2);
     if (any(3) != 0U) {

@@ -52,7 +52,9 @@ static uint16_t *read_theirs(const uint8_t *file, size_t size, int *kind, int *b
     png_set_expand(png);
     png_set_gray_to_rgb(png);
     png_set_add_alpha(png, 0xFFFF, PNG_FILLER_AFTER);
-    png_set_swap(png);
+    if (is_little()) {
+        png_set_swap(png);
+    }
     png_read_update_info(png, info);
     const size_t row = png_get_rowbytes(png, info);
     uint16_t *p = malloc((size_t)w * h * 8U);

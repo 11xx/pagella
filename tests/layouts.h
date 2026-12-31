@@ -23,6 +23,11 @@ static const look_of_layout looks[LAYOUTS] = {
     [PAGELLA_GREY_ALPHA16] = {"YA", 16},
 };
 
+/* Whether the lower byte of a number comes first in memory. */
+static inline int is_little(void) {
+    return *(const uint8_t *)&(const uint16_t){1} == 1U;
+}
+
 static inline uint32_t samples_of(pagella_layout layout) {
     return (uint32_t)strlen(looks[layout].order);
 }
