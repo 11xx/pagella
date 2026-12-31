@@ -134,7 +134,54 @@ static void run_out_of_rows(void) {
     }
 }
 
+/* Few colours, many, and some that let others through, so that all is written again twice. */
+static pagella_status write_moving(uint8_t *pixels, uint8_t **file, size_t *size) {
+    const pagella_picture picture = {
+        .pixels = pixels, .stride = 160, .width = 40, .height = 40, .layout = PAGELLA_RGBA};
+    pagella_animation_writer *writer = NULL;
+    pagella_status status = pagella_animation_writer_open(&(pagella_animation){40, 40, 0}, NULL, &writer);
+    memset(pixels, 255, 6400);
+    for (uint32_t i = 0; status == PAGELLA_OK && i < 4U; ++i) {
+        for (uint32_t k = i * 4U; k < 6400U && i > 0U; k += 4U * (4U - i)) {
+            pixels[k] = (uint8_t)(k / 4U);
+            pixels[k + 1U] = (uint8_t)(k / 1024U);
+            pixels[k + 3U] = i == 3U ? 100 : 255;
+        }
+        status = pagella_animation_writer_add(writer, &picture, 70001);
+    }
+    status = status == PAGELLA_OK ? pagella_animation_writer_finish(writer, file, size) : status;
+    pagella_animation_writer_close(writer);
+    return status;
+}
+
+static void run_out_of_animations(void) {
+    static uint8_t pixels[6400];
+    static uint8_t back[6400];
+    for (int n = 0, is_over = 0; is_over == 0; ++n) {
+        uint8_t *file = NULL;
+        size_t size = 0;
+        pagella_player *player = NULL;
+        pagella_shown shown = {0};
+        atomic_store(&left, n);
+        pagella_status status = write_moving(pixels, &file, &size);
+        CHECK((status == PAGELLA_OK) == (file != NULL));
+        if (status == PAGELLA_OK) {
+            status = pagella_player_open(file, size, NULL, PAGELLA_RGBA, &player);
+        }
+        while (status == PAGELLA_OK && !shown.is_end) {
+            status = pagella_player_next(player, back, 160, &shown);
+        }
+        is_over = atomic_load(&left) >= 0;
+        atomic_store(&left, -1);
+        CHECK(status == PAGELLA_OK ? memcmp(back, pixels, sizeof back) == 0 : status == PAGELLA_NO_MEMORY);
+        CHECK(status != PAGELLA_OK || shown.start == 4U * 70001U);
+        pagella_player_close(player);
+        pagella_free(file);
+    }
+}
+
 int main(void) {
+    run_out_of_animations();
     run_out_of_rows();
     run_out_of_extras();
     run_out_of_deep_pictures();

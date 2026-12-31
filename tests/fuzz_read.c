@@ -3,6 +3,7 @@
 
 #include "check.h"
 #include "pagella.h"
+#include "play.h"
 #include "rows_sink.h"
 #include "same.h"
 
@@ -16,6 +17,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
     const pagella_options options = {.memory = (size_t)1U << 26U};
     check_extras(data, size, &options);
+    if (info.is_animation && (uint64_t)info.width * info.height <= 1U << 14U) {
+        check_playing(data, size, &options);
+    }
     uint8_t *a = NULL;
     uint8_t *b = NULL;
     const pagella_status first = pagella_read_new(data, size, &options, PAGELLA_RGBA, &a, NULL);

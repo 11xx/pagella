@@ -13,7 +13,7 @@ static uint32_t order(const pag_form *f, const uint8_t rgba[4]) {
 bool pag_form_make(pag_form *f, const pag_head *h, pagella_layout layout) {
     *f = (pag_form){.head = h, .shape = pag_shape_of(layout), .is_deep = pag_is_deep(layout)};
     f->to_bytes = pag_shape_bytes(&f->shape);
-    if (h->bits > (uint32_t)f->shape.bits || (pag_shape_is_grey(&f->shape) && !pag_is_grey(h))) {
+    if (!pag_layout_holds(&f->shape, h)) {
         return false;
     }
     if (f->is_deep) {

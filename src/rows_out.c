@@ -240,6 +240,28 @@ void pag_plan_end(pag_plan *l, pag_profile profile) {
     l->row_bytes = (size_t)l->width * l->step;
 }
 
+bool pag_plan_add_colour(pag_plan *l, uint32_t colour) {
+    const uint32_t h = find_place(l, colour);
+    if (l->place[h] == 0U && l->colour_count < MOST_COLOURS) {
+        l->colours[l->colour_count++] = colour;
+        l->key[h] = colour;
+        l->place[h] = 1;
+    }
+    return l->place[h] != 0U;
+}
+
+void pag_plan_use(pag_plan *l, uint32_t width, pag_kind kind) {
+    l->width = width;
+    l->kind = kind;
+    l->bits = 8;
+    l->step = pag_samples(kind);
+    l->row_bytes = (size_t)width * l->step;
+    l->has_few_colours = kind == PAG_INDEXED;
+    for (uint32_t i = 0; l->has_few_colours && i < l->colour_count; ++i) {
+        l->place[find_place(l, l->colours[i])] = (uint16_t)(1U + i);
+    }
+}
+
 static inline __attribute__((always_inline)) bool index_with(const pag_plan *l, const uint8_t *from, uint8_t *to,
                                                              uint32_t bytes) {
     const uint32_t width = l->width;

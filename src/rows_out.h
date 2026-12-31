@@ -49,6 +49,10 @@ void pag_plan_assume(pag_plan *plan, pagella_layout layout, uint32_t width);
 void pag_plan_look(pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room);
 void pag_plan_end(pag_plan *plan, pag_profile profile);
 
+/* For pictures that share a list of colours: adds one, if there is still place, and codes rows as a kind of 8 bits. */
+bool pag_plan_add_colour(pag_plan *plan, uint32_t colour);
+void pag_plan_use(pag_plan *plan, uint32_t width, pag_kind kind);
+
 /*
  * Turns rows into those of the file, each behind the byte of its filter. The first one is filtered as if nothing were
  * above it. lines have 64 bytes to spare behind, and room is as large as the function behind this one says. False when

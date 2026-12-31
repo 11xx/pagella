@@ -9,6 +9,7 @@
 #include "check.h"
 #include "layouts.h"
 #include "pagella.h"
+#include "play.h"
 #include "rows_sink.h"
 #include "same.h"
 #include "sums.h"
@@ -62,6 +63,7 @@ static void read_once(const uint8_t *file, size_t size, size_t memory) {
         }
         pagella_free(pixels);
         check_extras(exact, size, &options);
+        check_playing(exact, size, &options);
     }
     free(exact);
 }
@@ -113,6 +115,23 @@ static uint8_t *write_theirs(const uint8_t *p, uint32_t w, uint32_t h, size_t *s
     uint8_t *file = malloc(bytes);
     CHECK(file != NULL && png_image_write_to_memory(&image, file, &bytes, 0, p, 0, NULL) != 0);
     *size = bytes;
+    return file;
+}
+
+/* The picture, and then some of it again somewhere else. */
+static uint8_t *write_moving(uint8_t *p, uint32_t w, uint32_t h, size_t *size) {
+    const pagella_picture picture = {
+        .pixels = p, .stride = (size_t)w * 4U, .width = w, .height = h, .layout = PAGELLA_RGBA};
+    pagella_animation_writer *writer = NULL;
+    uint8_t *file = NULL;
+    CHECK(pagella_animation_writer_open(&(pagella_animation){w, h, any(3)}, NULL, &writer) == PAGELLA_OK);
+    for (uint32_t i = 0; i < 4U; ++i) {
+        CHECK(pagella_animation_writer_add(writer, &picture, any(2) != 0U ? 40U : 70001U) == PAGELLA_OK);
+        const uint32_t from = any(w * h);
+        memmove(p, p + (size_t)from * 4U, (size_t)(w * h - from) * 4U);
+    }
+    CHECK(pagella_animation_writer_finish(writer, &file, size) == PAGELLA_OK);
+    pagella_animation_writer_close(writer);
     return file;
 }
 
@@ -174,6 +193,10 @@ int main(int argc, char **argv) {
         file = write_theirs(p, w, h, &size);
         break_file(file, size);
         free(file);
+
+        file = write_moving(p, w, h, &size);
+        break_file(file, size);
+        pagella_free(file);
         free(p);
     }
     printf("%u pictures from %u broken: nothing went outside\n", count, first);

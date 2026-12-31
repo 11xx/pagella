@@ -1,0 +1,404 @@
+#include "pagella.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "buffer.h"
+#include "chunks.h"
+#include "layout.h"
+#include "read.h"
+
+enum {
+    FRAME_CHUNK = 26,
+    NUMBER = 4, /* bytes in front of the pixels of a later frame */
+};
+
+typedef enum dispose {
+    LEAVE = 0,
+    CLEAR,
+    TAKE_BACK,
+} dispose;
+
+/* What a file says of a frame. */
+typedef struct frame {
+    pagella_rectangle place;
+    uint32_t time, per_second; /* the first one is a part of the other one of a second */
+    dispose dispose;
+    bool is_blended;
+} frame;
+
+struct pagella_player {
+    const uint8_t *file;
+    size_t size;
+    size_t at; /* of the next chunk */
+    pagella_options options;
+    pag_head head;
+    pagella_layout layout, canvas_layout;
+    pag_shape shape, canvas_shape;
+    uint32_t number; /* that the next chunk of the animation has */
+    uint32_t count; /* frames that were played */
+    uint64_t end; /* of the last one, in nanoseconds */
+    frame last; /* what is still to be done with its place */
+    pagella_status status; /* a failure stays */
+    uint8_t *canvas, *kept; /* the whole picture, and what was there before the last frame */
+    size_t canvas_row;
+    uint32_t pixel; /* bytes in the canvas */
+};
+
+pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagella_options *options,
+                                   pagella_layout layout, pagella_player **player) {
+    if (file == NULL || player == NULL || (unsigned)layout >= PAG_LAYOUTS) {
+        return PAGELLA_BAD_ARGUMENT;
+    }
+    pagella_player *p = calloc(1, sizeof *p);
+    if (p == NULL) {
+        return PAGELLA_NO_MEMORY;
+    }
+    pagella_status status = pag_read_head(file, size, &p->head);
+    p->file = file;
+    p->size = size;
+    p->at = PAG_SIGNATURE;
+    p->options = (options != NULL) ? *options : (pagella_options){0};
+    p->layout = layout;
+    p->shape = pag_shape_of(layout);
+    p->canvas_layout = (p->head.bits == 16U) ? PAGELLA_RGBA16 : PAGELLA_RGBA;
+    p->canvas_shape = pag_shape_of(p->canvas_layout);
+    p->pixel = pag_shape_bytes(&p->canvas_shape);
+    p->canvas_row = (size_t)p->head.width * p->pixel;
+    if (status == PAGELLA_OK && !pag_layout_holds(&p->shape, &p->head)) {
+        status = PAGELLA_UNSUPPORTED;
+    }
+    const uint64_t canvas = (uint64_t)p->canvas_row * p->head.height;
+    /* One is the picture, one what comes back later, and one a frame that is blended. */
+    if (status == PAGELLA_OK && canvas > pag_memory_limit(&p->head, options) / 3U) {
+        status = PAGELLA_TOO_LARGE;
+    }
+    if (status == PAGELLA_OK) {
+        p->canvas = calloc((size_t)canvas, 1);
+        status = (p->canvas != NULL) ? PAGELLA_OK : PAGELLA_NO_MEMORY;
+    }
+    if (status != PAGELLA_OK) {
+        pagella_player_close(p);
+        return status;
+    }
+    *player = p;
+    return PAGELLA_OK;
+}
+
+void pagella_player_close(pagella_player *p) {
+    if (p != NULL) {
+        free(p->canvas);
+        free(p->kept);
+        free(p);
+    }
+}
+
+static uint8_t *canvas_at(const pagella_player *p, const pagella_rectangle *r) {
+    return p->canvas + (size_t)r->top * p->canvas_row + (size_t)r->left * p->pixel;
+}
+
+/* Moves a part of the canvas into other memory without gaps, or back. */
+static void move_place(const pagella_player *p, const pagella_rectangle *r, uint8_t *kept, bool is_back) {
+    const size_t row = (size_t)r->width * p->pixel;
+    uint8_t *at = canvas_at(p, r);
+    for (uint32_t y = 0; y < r->height; ++y, at += p->canvas_row, kept += row) {
+        memcpy(is_back ? at : kept, is_back ? kept : at, row);
+    }
+}
+
+/* Does with the place of the last frame what that said. */
+static void dispose_last(pagella_player *p) {
+    const pagella_rectangle *r = &p->last.place;
+    if (p->last.dispose == TAKE_BACK) {
+        move_place(p, r, p->kept, true);
+        free(p->kept);
+        p->kept = NULL;
+    } else if (p->last.dispose == CLEAR) {
+        uint8_t *at = canvas_at(p, r);
+        for (uint32_t y = 0; y < r->height; ++y, at += p->canvas_row) {
+            memset(at, 0, (size_t)r->width * p->pixel);
+        }
+    }
+}
+
+static bool read_frame_chunk(const pagella_player *p, const uint8_t *chunk, uint32_t length, frame *f) {
+    const uint8_t *q = chunk + PAG_CHUNK_HEAD;
+    if (length != FRAME_CHUNK || !pag_is_sound(chunk, length) || pag_number(q) != p->number) {
+        return false;
+    }
+    *f = (frame){
+        .place = {.width = pag_number(q + 4),
+                  .height = pag_number(q + 8),
+                  .left = pag_number(q + 12),
+                  .top = pag_number(q + 16)},
+        .time = pag_pair(q + 20),
+        .per_second = pag_pair(q + 22),
+        .dispose = (dispose)q[24],
+        .is_blended = q[25] == 1U,
+    };
+    f->per_second = (f->per_second != 0U) ? f->per_second : 100U;
+    const pagella_rectangle *r = &f->place;
+    return q[24] <= TAKE_BACK && q[25] <= 1U && r->width != 0U && r->height != 0U && r->width <= p->head.width &&
+           r->height <= p->head.height && r->left <= p->head.width - r->width && r->top <= p->head.height - r->height;
+}
+
+/* Samples of 8 or 16 bits with alpha over others. Colours are mixed as they stand, like browsers do. */
+static inline void blend_pixel(const uint32_t from[4], uint32_t to[4], uint32_t most) {
+    const uint64_t mine = (uint64_t)from[3] * most;
+    const uint64_t theirs = (uint64_t)(most - from[3]) * to[3];
+    const uint64_t all = mine + theirs;
+    for (uint32_t k = 0; k < 3U; ++k) {
+        to[k] = (uint32_t)((from[k] * mine + to[k] * theirs + all / 2U) / all);
+    }
+    to[3] = (uint32_t)((all + most / 2U) / most);
+}
+
+static void blend_row(const uint8_t *from, uint8_t *to, uint32_t width) {
+    for (size_t x = 0; x < (size_t)width * 4U; x += 4U) {
+        if (from[x + 3U] == 255U) {
+            memcpy(to + x, from + x, 4);
+        } else if (from[x + 3U] != 0U) {
+            const uint32_t a[4] = {from[x], from[x + 1U], from[x + 2U], from[x + 3U]};
+            uint32_t b[4] = {to[x], to[x + 1U], to[x + 2U], to[x + 3U]};
+            blend_pixel(a, b, 255);
+            const uint8_t made[4] = {(uint8_t)b[0], (uint8_t)b[1], (uint8_t)b[2], (uint8_t)b[3]};
+            memcpy(to + x, made, 4);
+        }
+    }
+}
+
+static void blend_deep_row(const uint8_t *from, uint8_t *to, uint32_t width) {
+    for (size_t x = 0; x < width; ++x, from += 8, to += 8) {
+        uint16_t f[4];
+        uint16_t t[4];
+        memcpy(f, from, 8);
+        memcpy(t, to, 8);
+        if (f[3] == 65535U) {
+            memcpy(to, from, 8);
+        } else if (f[3] != 0U) {
+            const uint32_t a[4] = {f[0], f[1], f[2], f[3]};
+            uint32_t b[4] = {t[0], t[1], t[2], t[3]};
+            blend_pixel(a, b, 65535);
+            const uint16_t made[4] = {(uint16_t)b[0], (uint16_t)b[1], (uint16_t)b[2], (uint16_t)b[3]};
+            memcpy(to, made, 8);
+        }
+    }
+}
+
+/* Draws a frame out of its stream. One that is not blended goes straight to its place. */
+static pagella_status draw_frame(pagella_player *p, const frame *f, const uint8_t *data, size_t size) {
+    pag_head head = p->head;
+    head.width = f->place.width;
+    head.height = f->place.height;
+    uint8_t *to = canvas_at(p, &f->place);
+    if (!f->is_blended) {
+        return pag_read_stream(&head, data, size, &p->options, p->canvas_layout, to, p->canvas_row);
+    }
+    const size_t row = (size_t)head.width * p->pixel;
+    uint8_t *made = malloc(row * head.height);
+    if (made == NULL) {
+        return PAGELLA_NO_MEMORY;
+    }
+    const pagella_status status = pag_read_stream(&head, data, size, &p->options, p->canvas_layout, made, row);
+    for (uint32_t y = 0; status == PAGELLA_OK && y < head.height; ++y, to += p->canvas_row) {
+        if (p->head.bits == 16U) {
+            blend_deep_row(made + y * row, to, head.width);
+        } else {
+            blend_row(made + y * row, to, head.width);
+        }
+    }
+    free(made);
+    return status;
+}
+
+/* A chunk of a file, whose length is what the head says, but no more than there is. */
+typedef struct chunk {
+    const uint8_t *at;
+    uint32_t length;
+} chunk;
+
+/* The next chunk. A file that ends before it does is cut off. */
+static pagella_status look_at_chunk(const pagella_player *p, chunk *c) {
+    if (p->size - p->at < PAG_CHUNK_HEAD + PAG_CHUNK_END) {
+        return PAGELLA_CUT_OFF;
+    }
+    *c = (chunk){p->file + p->at, pag_number(p->file + p->at)};
+    if (c->length > PAG_CHUNK_MOST) {
+        return PAGELLA_DAMAGED;
+    }
+    return (c->length > p->size - p->at - PAG_CHUNK_HEAD - PAG_CHUNK_END) ? PAGELLA_CUT_OFF : PAGELLA_OK;
+}
+
+static void pass_chunk(pagella_player *p, const chunk *c) {
+    p->at += (size_t)c->length + PAG_CHUNK_HEAD + PAG_CHUNK_END;
+}
+
+/* Goes to the chunk that begins the pixels of the next frame, and reads what stands in front. */
+static pagella_status find_frame(pagella_player *p, frame *f, chunk *c) {
+    bool has_frame = false;
+    for (;;) {
+        const pagella_status status = look_at_chunk(p, c);
+        if (status != PAGELLA_OK) {
+            return status;
+        }
+        if (pag_is_named(c->at, "fcTL")) {
+            if (has_frame || !read_frame_chunk(p, c->at, c->length, f)) {
+                return PAGELLA_DAMAGED;
+            }
+            has_frame = true;
+            p->number += 1U;
+        } else if (pag_is_named(c->at, "fdAT")) {
+            return has_frame ? PAGELLA_OK : PAGELLA_DAMAGED;
+        } else if (pag_is_named(c->at, "IDAT")) {
+            if (has_frame) {
+                return PAGELLA_OK;
+            }
+        } else if (pag_is_named(c->at, "IEND")) {
+            return PAGELLA_DAMAGED; /* there are fewer frames than the file says */
+        } else if ((c->at[4] & 0x20U) == 0U && p->at > p->head.pixels) {
+            return PAGELLA_UNSUPPORTED;
+        }
+        pass_chunk(p, c);
+    }
+}
+
+/* Passes the chunks of a frame, and joins what they hold. Other chunks may stand between them. */
+static pagella_status join_frame(pagella_player *p, pag_buffer *to) {
+    for (;;) {
+        chunk c;
+        const pagella_status status = look_at_chunk(p, &c);
+        if (status != PAGELLA_OK) {
+            return status;
+        }
+        if (pag_is_named(c.at, "fcTL") || pag_is_named(c.at, "IEND")) {
+            return PAGELLA_OK;
+        }
+        if (pag_is_named(c.at, "fdAT")) {
+            const uint8_t *from = c.at + PAG_CHUNK_HEAD;
+            if (c.length < NUMBER || !pag_is_sound(c.at, c.length) || pag_number(from) != p->number) {
+                return PAGELLA_DAMAGED;
+            }
+            if (!pag_buffer_add(to, from + NUMBER, c.length - NUMBER)) {
+                return PAGELLA_NO_MEMORY;
+            }
+            p->number += 1U;
+        }
+        pass_chunk(p, &c);
+    }
+}
+
+/* Over an empty picture a frame changes nothing where it is clear, and is itself elsewhere. */
+static void blend_first(pagella_player *p) {
+    static const uint8_t none[8];
+    const size_t alpha = p->pixel / 4U;
+    const size_t size = p->canvas_row * p->head.height;
+    for (size_t i = 0; i < size; i += p->pixel) {
+        if (memcmp(p->canvas + i + 3U * alpha, none, alpha) == 0) {
+            memcpy(p->canvas + i, none, p->pixel);
+        }
+    }
+}
+
+static pagella_status read_pixels(pagella_player *p, const frame *f, const chunk *c) {
+    if (pag_is_named(c->at, "IDAT")) {
+        if (f->place.width != p->head.width || f->place.height != p->head.height) {
+            return PAGELLA_DAMAGED;
+        }
+        const pagella_status first =
+            pagella_read(p->file, p->size, &p->options, p->canvas_layout, p->canvas, p->canvas_row);
+        if (first == PAGELLA_OK && f->is_blended) {
+            blend_first(p);
+        }
+        return first;
+    }
+    pag_buffer data = {0};
+    pagella_status status = join_frame(p, &data);
+    if (status == PAGELLA_OK && f->dispose == TAKE_BACK) {
+        p->kept = malloc((size_t)f->place.width * p->pixel * f->place.height);
+        status = (p->kept != NULL) ? PAGELLA_OK : PAGELLA_NO_MEMORY;
+    }
+    if (status == PAGELLA_OK) {
+        if (f->dispose == TAKE_BACK) {
+            move_place(p, &f->place, p->kept, false);
+        }
+        status = draw_frame(p, f, data.bytes, data.size);
+    }
+    free(data.bytes);
+    return status;
+}
+
+static pagella_rectangle join_places(const pagella_rectangle *a, const pagella_rectangle *b) {
+    const uint32_t left = (a->left < b->left) ? a->left : b->left;
+    const uint32_t top = (a->top < b->top) ? a->top : b->top;
+    const uint32_t right = (a->left + a->width > b->left + b->width) ? a->left + a->width : b->left + b->width;
+    const uint32_t bottom = (a->top + a->height > b->top + b->height) ? a->top + a->height : b->top + b->height;
+    return (pagella_rectangle){.left = left, .top = top, .width = right - left, .height = bottom - top};
+}
+
+/* Gives the caller what may have changed. */
+static void show_place(const pagella_player *p, const pagella_rectangle *r, uint8_t *pixels, size_t stride) {
+    const uint8_t *from = canvas_at(p, r);
+    uint8_t *to = pixels + r->top * stride + (size_t)r->left * pag_shape_bytes(&p->shape);
+    for (uint32_t y = 0; y < r->height; ++y, from += p->canvas_row, to += stride) {
+        pag_shape_convert(&p->canvas_shape, from, r->width, &p->shape, to);
+    }
+}
+
+static uint64_t to_milliseconds(uint64_t nanoseconds) {
+    return (nanoseconds + 500000U) / 1000000U;
+}
+
+/* Times are rounded where frames end, so that they never drift. */
+static void tell_time(pagella_player *p, const frame *f, pagella_shown *shown) {
+    shown->start = to_milliseconds(p->end);
+    p->end += ((uint64_t)f->time * 1000000000U + f->per_second / 2U) / f->per_second;
+    shown->milliseconds = (uint32_t)(to_milliseconds(p->end) - shown->start);
+}
+
+static pagella_status next_frame(pagella_player *p, frame *f) {
+    const pagella_rectangle all = {.width = p->head.width, .height = p->head.height};
+    if (p->head.frames == 0U) { /* a still picture */
+        *f = (frame){.place = all, .per_second = 1};
+        return pagella_read(p->file, p->size, &p->options, p->canvas_layout, p->canvas, p->canvas_row);
+    }
+    chunk c;
+    dispose_last(p);
+    const pagella_status status = find_frame(p, f, &c);
+    if (status != PAGELLA_OK) {
+        return status;
+    }
+    if (p->count == 0U && f->dispose == TAKE_BACK) {
+        f->dispose = CLEAR;
+    }
+    return read_pixels(p, f, &c);
+}
+
+pagella_status pagella_player_next(pagella_player *p, uint8_t *pixels, size_t stride, pagella_shown *shown) {
+    if (p == NULL || pixels == NULL || shown == NULL || stride / pag_shape_bytes(&p->shape) < p->head.width) {
+        return PAGELLA_BAD_ARGUMENT;
+    }
+    if (p->status != PAGELLA_OK) {
+        return p->status;
+    }
+    const uint32_t frames = (p->head.frames != 0U) ? p->head.frames : 1U;
+    if (p->count == frames) {
+        *shown = (pagella_shown){.is_end = true, .start = to_milliseconds(p->end)};
+        return PAGELLA_OK;
+    }
+    frame f;
+    p->status = next_frame(p, &f);
+    if (p->status != PAGELLA_OK) {
+        return p->status;
+    }
+    *shown = (pagella_shown){.changed = f.place};
+    if (p->count == 0U) {
+        shown->changed = (pagella_rectangle){.width = p->head.width, .height = p->head.height};
+    } else if (p->last.dispose != LEAVE) {
+        shown->changed = join_places(&f.place, &p->last.place);
+    }
+    tell_time(p, &f, shown);
+    show_place(p, &shown->changed, pixels, stride);
+    p->last = f;
+    p->count += 1U;
+    return PAGELLA_OK;
+}

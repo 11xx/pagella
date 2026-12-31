@@ -152,6 +152,9 @@ static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head
         rank_colours(h, PAG_RANK_NUMBERS, true);
     } else if (pag_is_named(chunk, PAG_PIECES_NAME) && length == 4U) {
         h->piece_rows = pag_number(p);
+    } else if (pag_is_named(chunk, "acTL") && length == 8U && h->frames == 0U && pag_number(p) <= PAG_CHUNK_MOST) {
+        h->frames = pag_number(p);
+        h->loops = pag_number(p + 4);
     } else if (is_needed) {
         return pag_is_named(chunk, "IHDR") || pag_is_named(chunk, "IEND") ? PAGELLA_DAMAGED : PAGELLA_UNSUPPORTED;
     }

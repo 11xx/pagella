@@ -42,13 +42,13 @@ pagella_status pag_check_write(uint32_t width, uint32_t height, pagella_layout l
 
 static size_t write_colours(const pag_plan *l, uint8_t *to) {
     uint8_t *p = to + PAG_CHUNK_HEAD;
-    uint32_t clear = 0; /* those that have an alpha stand in front */
+    uint32_t clear = 0; /* up to the last one that has an alpha */
     for (uint32_t i = 0; i < l->colour_count; ++i) {
         const uint32_t c = l->colours[i];
         p[3U * i] = (uint8_t)c;
         p[3U * i + 1U] = (uint8_t)(c >> 8U);
         p[3U * i + 2U] = (uint8_t)(c >> 16U);
-        clear += (c >> 24U != 255U) ? 1U : 0U;
+        clear = (c >> 24U != 255U) ? i + 1U : clear;
     }
     size_t size = pag_end_chunk(to, "PLTE", (size_t)l->colour_count * 3U);
     if (clear != 0U) {

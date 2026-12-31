@@ -42,6 +42,21 @@ Profiles, numbers for colours, Exif and XMP pass through the library as they are
 - A profile begins with its size, and unpacking stops as soon as there is more. Text stops at the limit of memory.
 - When a file has several ways to say what its colours mean, all are given. The standard has an order: `cICP`, `iCCP`, `sRGB`, then `gAMA` and `cHRM`. `pagella_read_info` follows it.
 
+## Animations
+
+The writer keeps the picture before, and codes the smallest rectangle around the pixels that differ from it. (`animation_out.c`)
+
+- Pixels in the rectangle that stay as they were can be left out, as holes through which the old ones show. A frame is coded whole and with holes, and the smaller one is kept. Holes only work where all new pixels are opaque.
+- All frames of a file have to be of one kind. Up to 256 colours in all go by index, one of them for the holes. More colours take red, green and blue, with one colour that stands for a hole, and a picture that has that colour or an alpha takes red, green, blue and alpha. When a new picture needs a larger kind, the frames so far are played and written again. That happens at most twice.
+- A picture like the one before makes that one last longer. A time that has no place in 16 bits of milliseconds is given in larger parts of a second, or goes on in a frame of one pixel that changes nothing.
+- The first frame is also the picture for programs that know no animations.
+
+The player draws on a canvas of its own with 8 or 16 bits a channel and gives the part that may have changed. (`player.c`)
+
+- Colours are mixed as they stand in the file, like browsers do, and each sample is rounded once from the exact fraction.
+- The numbers of the chunks have to be in order, and all frames have to be inside the picture. Everything else is damage. Frames before it are still given.
+- Times are kept in nanoseconds and rounded where a frame ends, so that they do not drift.
+
 ## Checks
 
 `make -j8 check` builds the library four ways: plainly, with the address and undefined behaviour sanitizers, without vector code, and with the thread sanitizer. Each build
@@ -50,6 +65,7 @@ Profiles, numbers for colours, Exif and XMP pass through the library as they are
 - writes random pictures of 8 and of 16 bits with one thread and with several, compares the files, and reads them with libpng and by itself;
 - reads files that were broken in many ways, most of them with checksums that were made right again;
 - sends profiles and notes through files to libpng and back, and the other way round;
+- writes animations and plays them, and plays others that were put together from frames of libpng, beside a plain drawing of what the standard says;
 - writes rows from a function and gives rows to one, compares both with the ways through memory, and lets each call fail;
 - lets each request for memory fail in turn.
 

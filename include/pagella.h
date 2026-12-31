@@ -150,6 +150,9 @@ typedef struct pagella_info {
     bool has_alpha; /* or a colour that stands for nothing */
     bool is_grey; /* so that layouts of grey can hold it */
     bool has_colours; /* the file says that its colours are not sRGB: see pagella_read_extras */
+    bool is_animation; /* which a player shows; other functions read the picture for programs that know none */
+    uint32_t frames; /* 1 for a still picture */
+    uint32_t loops; /* how often players should show an animation, or 0 for no end */
 } pagella_info;
 
 /* Looks at the chunks before the pixels, so that the first part of a file may do. */
@@ -188,6 +191,67 @@ pagella_status pagella_read_rows(const uint8_t *file, size_t size, const pagella
  */
 pagella_status pagella_read_extras(const uint8_t *file, size_t size, const pagella_options *options,
                                    pagella_extras **extras);
+
+typedef struct pagella_animation {
+    uint32_t width;
+    uint32_t height;
+    uint32_t loops; /* how often players should show it, or 0 for no end */
+} pagella_animation;
+
+/* Writes one picture after another into a file. One thread at a time may use a writer. */
+typedef struct pagella_animation_writer pagella_animation_writer;
+
+/* The options say what they say for a still picture. The writer copies what stands beside the pixels. */
+pagella_status pagella_animation_writer_open(const pagella_animation *animation, const pagella_options *options,
+                                             pagella_animation_writer **writer);
+
+/*
+ * Adds a full picture of the size of the animation, in any layout of 8 bits, and how long to show it. The library finds
+ * out what has changed. One that is like the one before lets that one last longer. A time may be 0, but browsers take
+ * 100 in place of 10 and less. After any failure but a wrong argument, the writer can only be closed.
+ */
+pagella_status pagella_animation_writer_add(pagella_animation_writer *writer, const pagella_picture *picture,
+                                            uint32_t milliseconds);
+
+/* Gives the file, with at least one picture, in memory that pagella_free releases. Then the writer can be closed. */
+pagella_status pagella_animation_writer_finish(pagella_animation_writer *writer, uint8_t **file, size_t *size);
+
+/* Null is allowed. */
+void pagella_animation_writer_close(pagella_animation_writer *writer);
+
+typedef struct pagella_rectangle {
+    uint32_t left;
+    uint32_t top;
+    uint32_t width;
+    uint32_t height;
+} pagella_rectangle;
+
+/* A frame as it is played. */
+typedef struct pagella_shown {
+    bool is_end; /* there is none, and of the rest only start counts */
+    uint64_t start; /* in milliseconds since the first frame */
+    uint32_t milliseconds; /* may be 0. Browsers take 100 in place of 10 and less. */
+    pagella_rectangle changed; /* holds all pixels that may differ from the frame before */
+} pagella_shown;
+
+/* Plays an animation from the first frame to the last. One thread at a time may use a player. */
+typedef struct pagella_player pagella_player;
+
+/*
+ * A still picture plays as one frame. The file has to stay as it is until the player is closed. Frames are given in the
+ * layout, and have the size that pagella_read_info gives.
+ */
+pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagella_options *options,
+                                   pagella_layout layout, pagella_player **player);
+
+/*
+ * Reads the next frame, as a full picture. Only pixels in the changed rectangle are written, which is all of the first
+ * frame, so that the memory has to hold the frame before. After any failure but a bad argument there are no more frames.
+ */
+pagella_status pagella_player_next(pagella_player *player, uint8_t *pixels, size_t stride, pagella_shown *shown);
+
+/* Null is allowed. */
+void pagella_player_close(pagella_player *player);
 
 /* Releases memory that this library returned; null is allowed. */
 void pagella_free(void *memory);

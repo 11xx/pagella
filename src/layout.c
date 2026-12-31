@@ -165,3 +165,33 @@ void pag_deep_place(const pag_shape *s, const pag_head *h, const uint8_t *row, u
         }
     }
 }
+
+void pag_shape_convert(const pag_shape *from, const uint8_t *row, uint32_t width, const pag_shape *to, uint8_t *made) {
+    if (memcmp(from, to, sizeof *to) == 0) {
+        memcpy(made, row, (size_t)width * pag_shape_bytes(to));
+        return;
+    }
+    const uint32_t more = (to->bits > from->bits) ? 257U : 1U;
+    const uint32_t down = (to->bits < from->bits) ? 8U : 0U;
+    for (size_t x = 0; x < width; ++x) {
+        for (uint32_t k = 0; k < 4U; ++k) {
+            const bool is_full = k == 3U && !pag_shape_has_alpha(from);
+            const uint32_t v =
+                is_full ? 65535U >> (16U - from->bits) : load(row, x * from->samples + from->place[k], from->bits);
+            /* A fourth sample that means nothing is full too. */
+            const uint32_t place = (to->place[k] != PAG_NOWHERE || to->samples < 4U) ? to->place[k] : 3U;
+            if (place != PAG_NOWHERE) {
+                const uint32_t w = (to->place[k] != PAG_NOWHERE) ? (v >> down) * more : 65535U >> (16U - to->bits);
+                if (to->bits == 16U) {
+                    store16(made, x * to->samples + place, w);
+                } else {
+                    made[x * to->samples + place] = (uint8_t)w;
+                }
+            }
+        }
+    }
+}
+
+bool pag_layout_holds(const pag_shape *s, const pag_head *h) {
+    return h->bits <= s->bits && (!pag_shape_is_grey(s) || pag_is_grey(h));
+}

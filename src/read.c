@@ -9,6 +9,7 @@
 #include "chunks.h"
 #include "inflate.h"
 #include "pool.h"
+#include "read.h"
 #include "rows_in.h"
 #include "sums.h"
 #include "threads.h"
@@ -263,14 +264,11 @@ static bool flow_rows(job *j, flow *f, rows_room *room) {
            pag_is_whole(f->adler, adler);
 }
 
-static pagella_status read_in_order(job *j) {
-    const uint8_t *data = NULL;
-    uint8_t *joined = NULL;
-    size_t size = 0;
-    pagella_status status = join_pixels(j, &data, &size, &joined);
+static pagella_status read_data(job *j, const uint8_t *data, size_t size) {
+    pagella_status status = PAGELLA_OK;
     const size_t line = pag_row_bytes(&j->head, j->head.width) + 1U;
     const uint64_t room = PAG_WINDOW + ((line > WORK / 4U) ? (uint64_t)line * 4U : WORK);
-    flow *f = (status == PAGELLA_OK) ? (flow *)(void *)take(j, sizeof *f) : NULL;
+    flow *f = (flow *)(void *)take(j, sizeof *f);
     uint8_t *bytes = (f != NULL) ? take(j, room + PAG_BEHIND) : NULL;
     uint8_t *rows = (bytes != NULL) ? take(j, rows_room_size(&j->head)) : NULL;
     if (rows != NULL) {
@@ -288,12 +286,21 @@ static pagella_status read_in_order(job *j) {
                  : j->has_sink_failed ? PAGELLA_SINK_FAILED
                  : j->is_cut          ? PAGELLA_CUT_OFF
                                       : PAGELLA_DAMAGED;
-    } else if (status == PAGELLA_OK) {
+    } else {
         status = PAGELLA_NO_MEMORY;
     }
     free(rows);
     free(bytes);
     free(f);
+    return status;
+}
+
+static pagella_status read_in_order(job *j) {
+    const uint8_t *data = NULL;
+    uint8_t *joined = NULL;
+    size_t size = 0;
+    pagella_status status = join_pixels(j, &data, &size, &joined);
+    status = (status == PAGELLA_OK) ? read_data(j, data, size) : status;
     free(joined);
     return status;
 }
@@ -444,6 +451,9 @@ pagella_status pagella_read_info(const uint8_t *file, size_t size, pagella_info 
             .has_alpha = h.kind == PAG_GREY_ALPHA || h.kind == PAG_RGBA || h.has_key,
             .is_grey = pag_is_grey(&h),
             .has_colours = h.has_colours,
+            .is_animation = h.frames != 0U,
+            .frames = (h.frames != 0U) ? h.frames : 1U,
+            .loops = h.loops,
         };
     }
     return status;
@@ -466,10 +476,28 @@ static pagella_status begin(job *j, const uint8_t *file, size_t size, pagella_la
     return (*stride > SIZE_MAX / 4U) ? PAGELLA_TOO_LARGE : PAGELLA_OK;
 }
 
+uint64_t pag_memory_limit(const pag_head *h, const pagella_options *options) {
+    if (options != NULL && options->memory != 0U) {
+        return options->memory;
+    }
+    const uint64_t usual = USUAL_MEMORY + (uint64_t)h->width * 16U * h->height;
+    return (usual < SIZE_MAX) ? usual : SIZE_MAX;
+}
+
+pagella_status pag_read_stream(const pag_head *head, const uint8_t *data, size_t size, const pagella_options *options,
+                               pagella_layout layout, uint8_t *pixels, size_t stride) {
+    job j = {.head = *head, .pixels = pixels, .stride = stride};
+    j.memory = (size_t)pag_memory_limit(head, options);
+    if (!pag_form_make(&j.form, &j.head, layout)) {
+        return PAGELLA_UNSUPPORTED;
+    }
+    const pagella_status status = read_data(&j, data, size);
+    return (status == PAGELLA_NO_MEMORY && options->memory != 0U) ? PAGELLA_TOO_LARGE : status;
+}
+
 static pagella_status read_pixels(job *j, const pagella_options *options, uint8_t *pixels, size_t stride) {
-    const uint64_t usual = USUAL_MEMORY + (uint64_t)j->head.width * 16U * j->head.height;
     const size_t limit = (options != NULL) ? options->memory : 0U;
-    j->memory = (limit != 0U) ? limit : (usual < SIZE_MAX) ? (size_t)usual : SIZE_MAX;
+    j->memory = (size_t)pag_memory_limit(&j->head, options);
     j->pixels = pixels;
     j->stride = stride;
     /* The form points into its own job. */

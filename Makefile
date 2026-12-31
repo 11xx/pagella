@@ -45,14 +45,16 @@ KINDS_COUNT ?= 5000
 EXTRAS_COUNT ?= 1000
 DEEP_COUNT ?= 1000
 ROWS_COUNT ?= 60
+MOVING_COUNT ?= 300
 test: $(OUT)/kinds.txt $(OUT)/random.txt $(OUT)/damage.txt $(OUT)/no_memory.txt $(OUT)/calls.txt $(OUT)/extras.txt \
-    $(OUT)/deep.txt $(OUT)/rows.txt
+    $(OUT)/deep.txt $(OUT)/rows.txt $(OUT)/moving.txt
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
 $(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)
 $(OUT)/extras.txt: RUN = $(FIRST) $(EXTRAS_COUNT)
 $(OUT)/deep.txt: RUN = $(FIRST) $(DEEP_COUNT)
 $(OUT)/rows.txt: RUN = $(FIRST) $(ROWS_COUNT)
+$(OUT)/moving.txt: RUN = $(FIRST) $(MOVING_COUNT)
 $(OUT)/%.txt: $(OUT)/tests/% always
 	@$< $(RUN) > $@.part || { cat $@.part; exit 1; }
 	@mv $@.part $@
@@ -64,6 +66,8 @@ check: check-strict check-sanitized check-plain check-threads check-header
 	cmp $(OUT)/strict/random.txt $(OUT)/plain/random.txt
 	cmp $(OUT)/strict/deep.txt $(OUT)/sanitized/deep.txt
 	cmp $(OUT)/strict/deep.txt $(OUT)/plain/deep.txt
+	cmp $(OUT)/strict/moving.txt $(OUT)/sanitized/moving.txt
+	cmp $(OUT)/strict/moving.txt $(OUT)/plain/moving.txt
 	cmp $(OUT)/strict/rows.txt $(OUT)/sanitized/rows.txt
 	cmp $(OUT)/strict/rows.txt $(OUT)/plain/rows.txt
 	@echo "all checks passed"
@@ -75,8 +79,8 @@ check-plain:
 	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DWT_PLAIN' test
 check-threads:
 	$(MAKE) --no-print-directory OUT=$(OUT)/thread WERROR=-Werror CFLAGS='-O1 -g -fsanitize=thread' \
-	    RANDOM_COUNT=300 DEEP_COUNT=200 ROWS_COUNT=12 $(OUT)/thread/random.txt $(OUT)/thread/deep.txt \
-	    $(OUT)/thread/rows.txt
+	    RANDOM_COUNT=300 DEEP_COUNT=200 ROWS_COUNT=12 MOVING_COUNT=40 $(OUT)/thread/random.txt $(OUT)/thread/deep.txt \
+	    $(OUT)/thread/rows.txt $(OUT)/thread/moving.txt
 check-header:
 	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pagella.h
 
@@ -84,7 +88,9 @@ check-header:
 FUZZ_SECONDS ?= 600
 fuzz:
 	@mkdir -p $(OUT)/fuzz/corpus
-	$(MAKE) --no-print-directory $(OUT)/tests/kinds && $(OUT)/tests/kinds 0 300 $(OUT)/fuzz/corpus
+	$(MAKE) --no-print-directory $(OUT)/tests/kinds $(OUT)/tests/moving
+	$(OUT)/tests/kinds 0 300 $(OUT)/fuzz/corpus
+	$(OUT)/tests/moving 0 100 $(OUT)/fuzz/corpus
 	clang -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -Iinclude -Isrc -pthread -fsanitize=fuzzer $(SANITIZERS) \
 	    -DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION \
 	    tests/fuzz_read.c $(wildcard src/*.c) -o $(OUT)/fuzz/fuzz_read

@@ -51,6 +51,12 @@ void pag_deep_narrow(const pag_shape *s, const uint8_t *row, uint32_t width, uin
 /* Makes a row one of a file with 8 or 16 bits, of any kind but by index. */
 void pag_deep_pack(const pag_shape *s, const uint8_t *row, uint32_t width, pag_kind kind, uint32_t bits, uint8_t *to);
 
+/* Whether a layout has as many bits as a file, and colours when that has some. */
+bool pag_layout_holds(const pag_shape *s, const pag_head *head);
+
+/* Turns a row of one layout into another one. What means nothing becomes full. */
+void pag_shape_convert(const pag_shape *from, const uint8_t *row, uint32_t width, const pag_shape *to, uint8_t *made);
+
 /* Makes a row of a file, without its filter, one of a deep layout that can hold it. */
 void pag_deep_place(const pag_shape *s, const pag_head *head, const uint8_t *row, uint32_t width, uint8_t *to);
 

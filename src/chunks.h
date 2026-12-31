@@ -52,6 +52,7 @@ typedef struct pag_head {
     uint8_t colours[256][4];
     bool has_key; /* one colour is transparent */
     uint16_t key[3];
+    uint32_t frames, loops; /* of an animation, or 0 frames */
     uint32_t piece_rows; /* 0 without the chunk above */
     size_t pixels; /* where the first chunk with pixels begins */
 } pag_head;
