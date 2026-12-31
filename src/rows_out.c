@@ -854,10 +854,19 @@ static PAG_AVX2 void filter_alike_avx2(const pag_plan *l, uint32_t count, uint8_
 }
 #endif
 
+/* Whether a row of a deep layout has nothing that the file leaves out because the colours do not need it. */
+static bool is_as_told(const pag_plan *l, const uint8_t *from) {
+    pag_facts facts = l->facts;
+    pag_deep_look(&l->shape, from, 0, l->width, 1, &facts);
+    return facts.is_narrow == l->facts.is_narrow && facts.is_opaque == l->facts.is_opaque &&
+           facts.is_grey == l->facts.is_grey;
+}
+
 static bool fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
+    const bool is_fine = !l->is_deep || !l->is_told || is_as_told(l, from);
     if (l->is_deep && !l->has_few_colours) {
         pag_deep_pack(&l->shape, from, l->width, l->kind, l->bits, to);
-        return true;
+        return is_fine;
     }
     if (l->is_deep) {
         uint8_t *rgba = room + l->width + PAG_ROWS_BEHIND;
@@ -865,7 +874,7 @@ static bool fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_
         from = rgba;
     }
     if (l->has_few_colours) {
-        return index_row(l, from, to, room);
+        return index_row(l, from, to, room) && is_fine;
     }
     pack_row(l, from, to);
     return true;

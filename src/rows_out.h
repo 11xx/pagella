@@ -69,7 +69,7 @@ typedef enum pag_way {
 /*
  * Turns rows into those of the file, each behind the byte of its filter. The first one is filtered as if nothing were
  * above it. lines have 64 bytes to spare behind, and room is as large as the function behind this one says. False when
- * a pixel has a colour that the plan has not seen.
+ * a pixel has a colour that the plan has not seen and the file cannot hold.
  */
 bool pag_rows_filter(const pag_plan *plan, pag_way way, const uint8_t *pixels, size_t stride, uint32_t count,
                      uint8_t *lines, uint8_t *room);

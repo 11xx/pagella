@@ -186,11 +186,94 @@ static void miss_colours(void) {
     CHECK(write_drawn(&d, 1, &b) == PAGELLA_BAD_ARGUMENT && b.at == NULL);
 }
 
+/* The first of two pixels everywhere, and the second one at the very end. */
+typedef struct one_other {
+    const uint8_t *set;
+    uint32_t each, width, height;
+} one_other;
+
+static bool draw_one_other(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    const one_other *o = context;
+    for (uint32_t y = 0; y < rows; ++y) {
+        uint8_t *row = pixels + y * stride;
+        for (uint32_t x = 0; x < (y == 0U ? o->width : 0U); ++x) {
+            memcpy(row + (size_t)x * o->each, o->set, o->each);
+        }
+        memcpy(row, pixels, (size_t)o->width * o->each * (y != 0U));
+        if (first_row + y + 1U == o->height) {
+            memcpy(row + (size_t)(o->width - 1U) * o->each, o->set + o->each, o->each);
+        }
+    }
+    return true;
+}
+
+/*
+ * A long picture of one colour, whose last pixel differs from it in the lowest bit of a sample. It is refused or comes
+ * back as it is, whatever the file leaves out.
+ */
+static void miss_samples(pagella_layout layout, const uint16_t rgba[4], uint32_t sample) {
+    enum { WIDTH = 1500 };
+    const uint32_t samples = samples_of(layout);
+    const uint32_t each = bytes_of(layout);
+    const uint32_t deep = looks[layout].bits == 16U;
+    uint8_t set[2 * 8] = {0}; /* the colour that is named, and the other one */
+    for (uint32_t i = 0; i < samples; ++i) {
+        const char c = looks[layout].order[i];
+        const uint16_t v = rgba[c == 'G' ? 1 : c == 'B' ? 2 : c == 'A' ? 3 : 0];
+        const uint16_t other = v ^ (i == sample);
+        set[i] = (uint8_t)(v >> 8U);
+        set[each + i] = (uint8_t)(set[i] ^ (i == sample));
+        if (deep != 0U) {
+            memcpy(set + (size_t)i * 2U, &v, 2);
+            memcpy(set + each + (size_t)i * 2U, &other, 2);
+        }
+    }
+    const uint32_t height = (8U << 20U) / (WIDTH * each) + 2U;
+    one_other o = {.set = set, .each = each, .width = WIDTH, .height = height};
+    const pagella_rows rows = {.read = draw_one_other,
+                               .context = &o,
+                               .width = WIDTH,
+                               .height = height,
+                               .layout = layout,
+                               .colours = set,
+                               .colour_count = 1};
+    const pagella_options options = {.threads = 1U + any(3), .is_read_often = any(16) == 0U};
+    bytes b = {0};
+    const pagella_status status = pagella_write_rows(&rows, &options, &(pagella_sink){add_bytes, &b});
+    const int is_ignored = looks[layout].order[sample] == 'X';
+    CHECK(status == PAGELLA_OK || (status == PAGELLA_BAD_ARGUMENT && !is_ignored));
+    if (status == PAGELLA_OK && !is_ignored) {
+        uint8_t *back = NULL;
+        CHECK(pagella_read_new(b.at, b.size, NULL, layout, &back, NULL) == PAGELLA_OK);
+        CHECK(memcmp(back, set, each) == 0);
+        CHECK(memcmp(back + ((size_t)WIDTH * height - 1U) * each, set + each, each) == 0);
+        pagella_free(back);
+    }
+    free(b.at);
+}
+
+static void miss_all_samples(void) {
+    /* What the file leaves out for these: low bytes and colours, low bytes, colours, nothing. */
+    static const uint16_t colours[][4] = {{0x5555, 0x5555, 0x5555, 65535},
+                                          {0x1111, 0x2222, 0x3333, 65535},
+                                          {0x1234, 0x1234, 0x1234, 65535},
+                                          {0x1234, 0x2345, 0x3456, 65535},
+                                          {0x1111, 0x1111, 0x1111, 0x7777}};
+    for (uint32_t layout = 0; layout < LAYOUTS; ++layout) {
+        for (uint32_t i = 0; i < sizeof colours / sizeof *colours; ++i) {
+            for (uint32_t sample = 0; sample < samples_of((pagella_layout)layout); ++sample) {
+                miss_samples((pagella_layout)layout, colours[i], sample);
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     const uint32_t first = argc > 1 ? (uint32_t)atoi(argv[1]) : 0;
     const uint32_t count = argc > 2 ? (uint32_t)atoi(argv[2]) : 100;
     uint64_t sum = UINT64_C(0xCBF29CE484222325);
     miss_colours();
+    miss_all_samples();
     for (uint32_t n = first; n < first + count; ++n) {
         state = n * UINT64_C(0x9E3779B97F4A7C15) + 3U;
         any(2);
