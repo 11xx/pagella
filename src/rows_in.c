@@ -8,12 +8,28 @@
 #include <immintrin.h>
 #endif
 
+/* The order of bytes that the caller wants. */
 static uint32_t order(const pag_form *f, const uint8_t rgba[4]) {
     const uint32_t alpha = f->is_opaque ? 255U : rgba[3];
     const uint8_t bytes[4] = {rgba[f->is_blue_first ? 2 : 0], rgba[1], rgba[f->is_blue_first ? 0 : 2], (uint8_t)alpha};
     uint32_t pixel;
     memcpy(&pixel, bytes, 4);
     return pixel;
+}
+
+static void make_map(pag_form *f) {
+    const pag_head *h = f->head;
+    const uint32_t values = 1U << h->bits;
+    const uint32_t colours = (h->kind == PAG_INDEXED) ? h->colour_count : values;
+    for (uint32_t i = 0; i < colours; ++i) {
+        const uint8_t value = (uint8_t)(i * (255U / (values - 1U)));
+        const uint8_t grey[4] = {value, value, value, (h->has_key && h->key[0] == i) ? 0U : 255U};
+        f->map[i] = order(f, (h->kind == PAG_INDEXED) ? h->colours[i] : grey);
+    }
+    const uint32_t none = order(f, (const uint8_t[4]){0, 0, 0, 255});
+    for (uint32_t i = colours; i < values; ++i) { /* what an index means that no colour has */
+        f->map[i] = none;
+    }
 }
 
 bool pag_form_make(pag_form *f, const pag_head *h, pagella_layout layout) {
@@ -37,16 +53,8 @@ bool pag_form_make(pag_form *f, const pag_head *h, pagella_layout layout) {
             .is_opaque = f->is_opaque || samples % 2U != 0U,
         };
     }
-    const uint32_t values = (h->bits <= 8U) ? 1U << h->bits : 0U;
-    for (uint32_t i = 0; i < values; ++i) {
-        uint8_t rgba[4] = {0, 0, 0, 255}; /* what an index means that no colour has */
-        if (h->kind == PAG_INDEXED && i < h->colour_count) {
-            memcpy(rgba, h->colours[i], 4);
-        } else if (h->kind == PAG_GREY) {
-            memset(rgba, (int)(i * 255U / (values - 1U)), 3);
-            rgba[3] = (h->has_key && h->key[0] == i) ? 0U : 255U;
-        }
-        f->map[i] = order(f, rgba);
+    if (h->bits <= 8U && samples == 1U) {
+        make_map(f);
     }
     return true;
 }
