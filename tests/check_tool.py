@@ -55,15 +55,13 @@ def parts_of(path):
     return parts
 
 
-def pixels_of(path):
-    """Red, green, blue and alpha of a picture of 8 bits, or of indices of fewer."""
+def raw_of(path):
+    """The bytes of all rows with the filters undone."""
     parts = parts_of(path)
-    chunks = dict(parts)
-    depth, kind = chunks[b"IHDR"][8:10]
-    raw, before, out = zlib.decompress(b"".join(d for k, d in parts if k == b"IDAT")), None, []
+    depth, kind = dict(parts)[b"IHDR"][8:10]
+    raw, rows = zlib.decompress(b"".join(d for k, d in parts if k == b"IDAT")), []
     step, stride = max(1, SAMPLES[kind] * depth // 8), (WIDTH * SAMPLES[kind] * depth + 7) // 8
     before = bytes(stride)
-    clear = chunks.get(b"tRNS", b"") if kind == 3 else b""
     for y in range(HEIGHT):
         way, row = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1 : (y + 1) * (stride + 1)])
         for x in range(stride):
@@ -72,6 +70,16 @@ def pixels_of(path):
             nearest = min((abs(guess - left), 0, left), (abs(guess - up), 1, up), (abs(guess - corner), 2, corner))[2]
             row[x] = (row[x] + (0, left, up, (left + up) // 2, nearest)[way]) % 256
         before = bytes(row)
+        rows.append(before)
+    return rows
+
+
+def pixels_of(path):
+    """Red, green, blue and alpha of a picture of 8 bits, or of indices of fewer."""
+    chunks, out = dict(parts_of(path)), []
+    depth, kind = chunks[b"IHDR"][8:10]
+    clear = chunks.get(b"tRNS", b"") if kind == 3 else b""
+    for row in raw_of(path):
         for x in range(WIDTH):
             if kind == 3:
                 i = row[x * depth // 8] >> (8 - depth - x * depth % 8) & (1 << depth) - 1
@@ -80,6 +88,41 @@ def pixels_of(path):
                 p = tuple(row[x * SAMPLES[kind] : (x + 1) * SAMPLES[kind]])
                 out.append((p[0],) * 3 + (*p[1:], 255)[:1] if kind in (0, 4) else (*p, 255)[:4])
     return out
+
+
+def moving(path, frames, *before, kind=2, depth=8, still=None):
+    """An animation of full frames of one colour each, as (colour, time, times a second)."""
+    size = WIDTH * SAMPLES[kind] * depth // 8
+
+    def packed(value):
+        return zlib.compress((b"\0" + bytes((value,)) * size) * HEIGHT, 0)
+
+    parts, number = [], 0
+    if still is not None:
+        parts.append((b"IDAT", packed(still)))
+    for i, (value, time, each) in enumerate(frames):
+        parts.append((b"fcTL", struct.pack(">IIIIIHHBB", number, WIDTH, HEIGHT, 0, 0, time, each, 0, 0)))
+        number += 1
+        if i == 0 and still is None:
+            parts.append((b"IDAT", packed(value)))
+        else:
+            parts.append((b"fdAT", struct.pack(">I", number) + packed(value)))
+            number += 1
+    head = struct.pack(">IIBBBBB", WIDTH, HEIGHT, depth, kind, 0, 0, 0)
+    count = struct.pack(">II", len(frames), 3)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + b"".join(
+            chunk(*c)
+            for c in [(b"IHDR", head), (b"acTL", count), *before, *parts, (b"tEXt", b"a\0end"), (b"IEND", b"")]
+        )
+    )
+    return path
+
+
+def profile_for(space):
+    """As much of a colour profile as programs look at."""
+    return struct.pack(">I4sI4s4s4s12s4s", 128, b"none", 0x02100000, b"mntr", space, b"XYZ ", b"", b"acsp") + bytes(88)
 
 
 def run(*args, **more):
@@ -152,8 +195,6 @@ def check_chunks(place):
     sound = png(place / "sound.png", (b"tEXt", b"a\0b")).read_bytes()
     alone = {
         "a profile that would not fit": png(place / "a1.png", profile, pixels=grey).read_bytes(),
-        "16 bits": png(place / "a2.png", depth=16).read_bytes(),
-        "an animation": png(place / "a3.png", (b"acTL", struct.pack(">II", 1, 0))).read_bytes(),
         "a damaged note": sound.replace(b"a\0b", b"a\0c"),
         "something behind the end": sound + b"more",
     }
@@ -164,6 +205,90 @@ def check_chunks(place):
         expect(f"{what} is left alone", code == 0 and b"left alone" in told and path.read_bytes() == data)
         code = run("-f", "-o", made, path)[0]
         expect(f"{what} is copied to another place", code == 0 and made.read_bytes() == data)
+
+
+def check_profiles(place):
+    """A profile keeps its picture from being written as another kind."""
+    grey = bytes(i // 9 % 200 for i in range(WIDTH * HEIGHT) for _ in range(3))
+    made = place / "made.png"
+    for space, form, wanted in (
+        (b"RGB ", {"pixels": grey}, (2, 3)),
+        (b"GRAY", {"kind": 0}, (0, 4)),
+        (b"GRAY", {"kind": 4}, (0, 4)),
+        (b"RGB ", {"kind": 6}, (2, 3, 6)),
+    ):
+        icc = (b"iCCP", b"some\0\0" + zlib.compress(profile_for(space)))
+        source = png(place / "source.png", icc, **form)
+        code, told, _ = run("-f", "-o", made, source)
+        chunks = dict(parts_of(made))
+        expect(
+            f"a profile for {space} is kept with {form.get('kind')}",
+            code == 0
+            and b"became" in told
+            and [c for c in parts_of(made) if c[0] == b"iCCP"] == [icc]
+            and chunks[b"IHDR"][9] in wanted,
+        )
+
+
+def check_deep(place):
+    made = place / "made.png"
+    for kind in (0, 2, 4, 6):
+        stride = WIDTH * SAMPLES[kind] * 2
+        source = png(
+            place / "deep.png",
+            kind=kind,
+            depth=16,
+            pixels=bytes((i // 48 * 7 + i % 8 * 31) % 256 for i in range(stride * HEIGHT)),
+        )
+        code, told, _ = run("-f", "-o", made, source)
+        expect(
+            f"16 bits of kind {kind} become smaller", code == 0 and b"became" in told and raw_of(made) == raw_of(source)
+        )
+    twice = bytes(i // 2 // 9 * 7 % 256 for i in range(WIDTH * 6 * HEIGHT))
+    run("-f", "-o", made, png(place / "deep.png", (b"sBIT", b"\x08" * 3), depth=16, pixels=twice))
+    expect("16 bits that say no more than 8 become those", dict(parts_of(made))[b"IHDR"][8] <= 8)
+
+
+def check_moving(place):
+    source, made = place / "moving.png", place / "made.png"
+    moving(
+        source,
+        [(7, 100, 1000), (7, 50, 1000), (9, 1, 10), (30, 2, 0)],
+        (b"pHYs", bytes(9)),
+        (b"gAMA", bytes((0, 0, 9, 9))),
+    )
+    code, told, said = run("-f", "-o", made, source)
+    parts = parts_of(made)
+    times = [d[20] * 256 + d[21] for k, d in parts if k == b"fcTL"]
+    each = [d[22] * 256 + d[23] for k, d in parts if k == b"fcTL"]
+    expect("an animation becomes smaller", code == 0 and b"became" in told and b"without" not in told and said == "")
+    expect(
+        "with its times and loops",
+        [t * 1000 // e for t, e in zip(times, each)] == [150, 100, 20]
+        and dict(parts)[b"acTL"] == struct.pack(">II", 3, 3),
+    )
+    expect(
+        "and its notes",
+        dict(parts).get(b"pHYs") == bytes(9) and b"gAMA" in dict(parts) and parts[-2] == (b"tEXt", b"a\0end"),
+    )
+    code, told, _ = run("-f", "-o", made, moving(source, [(7, 1, 30), (9, 1, 30)]))
+    expect("rounded times are told", code == 0 and b"without parts of milliseconds" in told)
+    for what, file in (
+        ("a still picture beside it", moving(source, [(7, 1, 10), (9, 1, 10)], still=200)),
+        ("16 bits in it", moving(place / "deep.png", [(7, 1, 10), (9, 1, 10)], depth=16)),
+        ("short frames that are alike", moving(place / "short.png", [(7, 1, 100), (7, 1, 100), (9, 1, 10)])),
+    ):
+        before = file.read_bytes()
+        code, told, _ = run("-i", file)
+        expect(
+            f"an animation with {what} is left alone",
+            code == 0 and b"left alone" in told and file.read_bytes() == before,
+        )
+    whole = moving(source, [(7, 1, 10), (9, 1, 10), (11, 1, 10)]).read_bytes()
+    source.write_bytes(whole[: -len(whole) // 4])
+    expect(
+        "one that is cut off is refused", run("-i", source)[0] == 1 and source.read_bytes() == whole[: -len(whole) // 4]
+    )
 
 
 def check_all_kinds(place):
@@ -323,7 +448,17 @@ def check_names(place):
     expect("--help helps", run("--help")[0] == 0 and run("--help")[1].startswith(b"usage"))
 
 
-for check in (check_usual, check_chunks, check_all_kinds, check_damage, check_places, check_names):
+for check in (
+    check_usual,
+    check_chunks,
+    check_profiles,
+    check_deep,
+    check_moving,
+    check_all_kinds,
+    check_damage,
+    check_places,
+    check_names,
+):
     with tempfile.TemporaryDirectory() as made_folder:
         check(pathlib.Path(made_folder))
 print("\n".join(mistakes) if mistakes else "the tool does what it should")

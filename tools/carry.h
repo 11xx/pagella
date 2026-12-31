@@ -10,7 +10,10 @@
  */
 const char *carry_over(const buffer *old, const buffer *made, buffer *out, char *dropped, size_t room);
 
-/* Whether the file is an animation, of which a still picture is only the first frame. */
-bool is_animated(const buffer *file);
+/* Whether the pixels count as colours, and not as grey. */
+bool has_kind_of_colours(const buffer *file);
+
+/* Whether programs that know no animations are shown a picture that is not a part of this one. */
+bool has_still_apart(const buffer *file);
 
 #endif

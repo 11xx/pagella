@@ -4,6 +4,7 @@
 
 #include <unistd.h>
 
+#include "again.h"
 #include "carry.h"
 #include "files.h"
 #include "pagella.h"
@@ -32,62 +33,21 @@ static int print_usage(FILE *to) {
     return USAGE;
 }
 
-/* Reads the pixels of a file with all that they have. */
-static pagella_status read_pixels(const buffer *file, uint32_t threads, bool has_alpha, uint8_t **pixels) {
-    const pagella_options options = {.threads = threads};
-    return pagella_read_new(file->data, file->size, &options, has_alpha ? PAGELLA_RGBA : PAGELLA_RGB, pixels, NULL);
-}
-
-/* Whether the new file means the same as the old one, by reading it. */
-static bool is_same_picture(const buffer *file, const pagella_info *old, uint32_t threads, const uint8_t *pixels) {
-    pagella_info info;
-    uint8_t *back = NULL;
-    const bool is_same = pagella_read_info(file->data, file->size, &info) == PAGELLA_OK && info.width == old->width &&
-                         info.height == old->height && info.has_colours == old->has_colours &&
-                         read_pixels(file, threads, old->has_alpha, &back) == PAGELLA_OK &&
-                         memcmp(back, pixels, (size_t)old->width * old->height * (old->has_alpha ? 4U : 3U)) == 0;
-    pagella_free(back);
-    return is_same;
-}
-
 /* Makes the new file. Null if that went well, or why the old one stays; it is a failure only if t says so. */
 static const char *shrink(task *t, const buffer *old, buffer *out, char *dropped, size_t room) {
-    pagella_info info;
-    pagella_status status = pagella_read_info(old->data, old->size, &info);
-    if (status == PAGELLA_OK && info.bits == 16U) {
-        return "has 16 bits a channel, and is left alone";
-    }
-    if (status == PAGELLA_OK && is_animated(old)) {
-        return "is an animation, and is left alone";
-    }
-    uint8_t *pixels = NULL;
     buffer made = {0};
-    if (status == PAGELLA_OK) {
-        status = read_pixels(old, t->threads, info.has_alpha, &pixels);
-    }
-    if (status == PAGELLA_OK) {
-        const pagella_picture picture = {
-            .pixels = pixels,
-            .stride = (size_t)info.width * (info.has_alpha ? 4U : 3U),
-            .width = info.width,
-            .height = info.height,
-            .layout = info.has_alpha ? PAGELLA_RGBA : PAGELLA_RGB,
-        };
-        status = pagella_write(&picture, &(pagella_options){.threads = t->threads}, &made.data, &made.size);
-    }
-    const char *why = NULL;
-    if (status != PAGELLA_OK) {
-        t->has_failed = true;
-        why = pagella_status_text(status);
+    bool is_left_alone = false;
+    const char *why = write_again(old, t->threads, &made, &is_left_alone);
+    if (why != NULL) {
+        t->has_failed = !is_left_alone;
     } else {
         why = carry_over(old, &made, out, dropped, room);
-        if (why == NULL && out->size < old->size && !is_same_picture(out, &info, t->threads, pixels)) {
+        if (why == NULL && out->size < old->size && !are_same(old, out, t->threads)) {
             t->has_failed = true;
             why = "came back differently, and is left alone";
         }
     }
     pagella_free(made.data);
-    pagella_free(pixels);
     return why;
 }
 

@@ -57,9 +57,14 @@ static bool is_sound(const chunk *c) {
     return ~crc == number_at(c->at + c->size - 4);
 }
 
-bool is_animated(const buffer *file) {
-    for (chunk c = {0}; next_chunk(file, &c);) {
-        if (is_named(&c, "acTL")) {
+bool has_kind_of_colours(const buffer *file) {
+    return file->size > COLOUR_KIND && (file->data[COLOUR_KIND] & HAS_COLOURS) != 0U;
+}
+
+bool has_still_apart(const buffer *file) {
+    chunk c = {0};
+    while (next_chunk(file, &c) && !is_named(&c, "fcTL")) {
+        if (is_named(&c, "IDAT")) {
             return true;
         }
     }
@@ -84,7 +89,7 @@ static bool have_same_kind(const pair *p) {
 }
 
 static fate fate_of(const chunk *c, const pair *p) {
-    static const char *const picture[] = {"IHDR", "IDAT", "IEND", "tRNS", "piEC", NULL};
+    static const char *const picture[] = {"IHDR", "IDAT", "IEND", "tRNS", "piEC", "acTL", "fcTL", "fdAT", NULL};
     static const char *const colours[] = {"iCCP", "sRGB", "gAMA", "cHRM", "cICP", "mDCV", "cLLI", NULL};
     static const char *const samples[] = {"sBIT", "bKGD", NULL}; /* are written as the pixels are */
     if (is_one_of(c, picture) || (is_named(c, "PLTE") && p->old[COLOUR_KIND] == INDEXED)) {
@@ -105,6 +110,13 @@ static void append(buffer *out, const chunk *c) {
     out->size += c->size;
 }
 
+static void add_lost(const char *name, char *dropped, size_t room) {
+    const size_t used = strlen(dropped);
+    if (strstr(dropped, name) == NULL && used + strlen(name) + 3U < room) {
+        (void)snprintf(dropped + used, room - used, "%s%s", (used != 0U) ? ", " : "", name);
+    }
+}
+
 /* Names a chunk once. */
 static void name_lost(const chunk *c, char *dropped, size_t room) {
     char name[5] = {0};
@@ -113,10 +125,17 @@ static void name_lost(const chunk *c, char *dropped, size_t room) {
         const bool is_letter = (name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z');
         name[i] = is_letter ? name[i] : '?';
     }
-    const size_t used = strlen(dropped);
-    if (strstr(dropped, name) == NULL && used + 7U < room) {
-        (void)snprintf(dropped + used, room - used, "%s%s", (used != 0U) ? ", " : "", name);
+    add_lost(name, dropped, room);
+}
+
+/* Whether a frame lasts for a number of milliseconds that is not whole. */
+static bool has_odd_time(const chunk *c) {
+    if (!is_named(c, "fcTL") || c->size != AROUND + 26U) {
+        return false;
     }
+    const uint8_t *p = c->at + 8 + 20;
+    const uint32_t per_second = (uint32_t)p[2] << 8U | p[3];
+    return ((uint32_t)p[0] << 8U | p[1]) * 1000U % ((per_second != 0U) ? per_second : 100U) != 0U;
 }
 
 /* Looks at all of the old file first. */
@@ -136,6 +155,9 @@ static const char *check(const buffer *old, const pair *p, char *dropped, size_t
         }
         if (what == LOST) {
             name_lost(&c, dropped, room);
+        }
+        if (has_odd_time(&c)) {
+            add_lost("parts of milliseconds", dropped, room);
         }
     }
     if (!is_over) {
@@ -177,7 +199,9 @@ const char *carry_over(const buffer *old, const buffer *made, buffer *out, char 
         } else if (is_named(&c, "IEND")) {
             copy_some(old, &p, NOTE, true, out);
         }
-        append(out, &c);
+        if (!is_named(&c, "iCCP")) { /* that of the old file is taken as it is */
+            append(out, &c);
+        }
         if (is_named(&c, "IHDR")) {
             copy_some(old, &p, COLOURS, false, out);
         }

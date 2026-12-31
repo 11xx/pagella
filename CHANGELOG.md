@@ -11,6 +11,6 @@ The version follows the [PVP](https://pvp.haskell.org/): in `0.1.0` the first tw
 - Reads all PNG files, within a memory limit, into the same layouts. Files that are broken, cut off or not supported give a status that says so.
 - Reads its own files on many threads.
 - Writes and gives back what a file says beside its pixels: ICC profiles, the other ways to say what colours mean, Exif, XMP, the density of the pixels, and the screen on which bright pictures were graded.
-- `make tool` builds `pagella`, which makes PNG files smaller from the command line. It keeps colours and notes, reads each file back, and replaces nothing unasked.
+- `make tool` builds `pagella`, which makes PNG files smaller from the command line, also those of 16 bits, in grey and with animations. It keeps colours and notes, reads each file back, and replaces nothing unasked.
 - `make shared` and `make install-shared` give a shared library with only the public names.
 - Writes the same files on x86-64, 32-bit x86, ARM, machines with the highest byte first, and Windows.
