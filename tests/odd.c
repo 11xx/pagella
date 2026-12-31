@@ -37,7 +37,7 @@ typedef struct plan {
 
 static size_t bytes_of_row(const plan *p, uint32_t width) {
     static const uint8_t samples[7] = {1, 0, 3, 1, 2, 0, 4};
-    return ((uint64_t)width * samples[p->kind] * p->bits + 7U) / 8U + 1U;
+    return (size_t)(((uint64_t)width * samples[p->kind] * p->bits + 7U) / 8U + 1U);
 }
 
 /* Marks the filters of all rows, and returns how many bytes there are. */
@@ -347,7 +347,9 @@ static bool compare(const bytes *b, bool is_sound) {
         if (fits) {
             status = (way == 0U || status == PAGELLA_UNSUPPORTED) ? got : status;
             CHECK(got == status || (way != 0U && status == PAGELLA_OK));
-            const bool is_open = end == LONGER_AND_BROKEN;
+            /* Older versions of libpng want a list to be whole even where the pixels do not need it. */
+            const bool is_hint = theirs == NULL && strcmp(last_warning, "PLTE: CRC error") == 0 && exact[25] != 3U;
+            const bool is_open = end == LONGER_AND_BROKEN || is_hint;
             if ((!is_open && (got == PAGELLA_OK) != is_right) || (is_sound && got != PAGELLA_OK)) {
                 (void)printf("file %u, %u: they %s (%s), here: %s\n", now[0], now[1],
                              theirs != NULL ? "read it" : "refuse it", last_warning, pagella_status_text(got));
