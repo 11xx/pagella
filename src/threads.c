@@ -1,5 +1,6 @@
 #include "threads.h"
 
+#include <pthread.h>
 #include <unistd.h>
 
 #include "pool.h"
@@ -9,9 +10,18 @@ enum {
     USUAL_THREADS = 8,
 };
 
-uint32_t pag_threads_for(uint64_t bytes, uint32_t asked, uint32_t count) {
+static uint32_t count_cores(void) {
+#ifdef _WIN32
+    const long cores = pthread_num_processors_np();
+#else
     const long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    const uint64_t usual = (cores >= 2L * USUAL_THREADS) ? USUAL_THREADS : ((uint64_t)cores + 1U) / 2U;
+#endif
+    return (cores < 1) ? 1U : (uint32_t)cores;
+}
+
+uint32_t pag_threads_for(uint64_t bytes, uint32_t asked, uint32_t count) {
+    const uint32_t cores = count_cores();
+    const uint32_t usual = (cores >= 2U * USUAL_THREADS) ? USUAL_THREADS : (cores + 1U) / 2U;
     uint64_t threads = (asked != 0U) ? asked : usual;
     const uint64_t worth = bytes / THREAD_BYTES + 1U;
     threads = (threads < worth) ? threads : worth;
