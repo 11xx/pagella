@@ -78,7 +78,11 @@ static pagella_status write_picture(const pagella_picture *a, const pagella_opti
             .sink = *sink,
             .sink_failure = sink_failure,
         };
-        const bool is_small = plan->kind == PAG_INDEXED && a->height <= SMALL_PIXELS / a->width;
+        bool is_small = plan->kind == PAG_INDEXED && a->height <= SMALL_PIXELS / a->width;
+        if (is_small && plan->colour_count > a->width * a->height / 2U) { /* a list never pays there */
+            pag_plan_drop_list(plan, profile);
+            is_small = false;
+        }
         status = is_small ? write_small(options, &p, plan, profile) : write_all(options, &p);
     }
     free(plan);
