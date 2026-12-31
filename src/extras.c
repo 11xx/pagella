@@ -82,11 +82,8 @@ bool pag_extras_are_sound(const pagella_extras *e, bool is_grey) {
            (e->xmp_size == 0U || memchr(e->xmp, 0, e->xmp_size) == NULL);
 }
 
-size_t pag_extras_bound(const pagella_extras *e) {
-    if (e == NULL || e->icc_size > MOST_PART || e->exif_size > MOST_PART || e->xmp_size > MOST_PART) {
-        return 0;
-    }
-    return NUMBERS_ROOM + pag_deflate_bound(e->icc_size) + e->exif_size + XMP_FRONT + e->xmp_size;
+bool pag_extras_are_long(const pagella_extras *e) {
+    return e != NULL && (e->icc_size > MOST_PART || e->exif_size > MOST_PART || e->xmp_size > MOST_PART);
 }
 
 /* A chunk of numbers of 32 bits. */
@@ -137,15 +134,16 @@ static size_t write_all_numbers(const pagella_extras *e, uint8_t *to) {
     return (size_t)(to - start);
 }
 
-/* Compresses a profile into a chunk. Gives 0 when memory runs out. */
-static size_t write_profile(const uint8_t *profile, size_t size, uint8_t *to) {
+/* Compresses a profile into a chunk. */
+static bool write_profile(const uint8_t *profile, size_t size, pag_buffer *to) {
     pag_deflate *coder = pag_deflate_new(size);
     uint8_t *copy = calloc(size + 2U * PAG_DEFLATE_AROUND, 1);
-    size_t written = 0;
-    if (coder != NULL && copy != NULL) {
+    uint8_t *chunk = malloc(NUMBERS_ROOM + pag_deflate_bound(size));
+    bool is_fine = coder != NULL && copy != NULL && chunk != NULL;
+    if (is_fine) {
         uint8_t *bytes = copy + PAG_DEFLATE_AROUND;
         memcpy(bytes, profile, size);
-        uint8_t *p = to + PAG_CHUNK_HEAD;
+        uint8_t *p = chunk + PAG_CHUNK_HEAD;
         memcpy(p, profile_name, sizeof profile_name);
         p += sizeof profile_name;
         *p++ = 0; /* the only way of compression */
@@ -154,38 +152,36 @@ static size_t write_profile(const uint8_t *profile, size_t size, uint8_t *to) {
         const pag_lines lines = {.bytes = bytes, .size = size, .line = size, .step = 1};
         p += pag_deflate_piece(coder, &lines, true, p);
         pag_store_number(p, pag_adler(1, bytes, size));
-        written = pag_end_chunk(to, "iCCP", (size_t)(p + PAG_ADLER - to) - PAG_CHUNK_HEAD);
+        is_fine =
+            pag_buffer_add(to, chunk, pag_end_chunk(chunk, "iCCP", (size_t)(p + PAG_ADLER - chunk) - PAG_CHUNK_HEAD));
     }
+    free(chunk);
     free(copy);
     pag_deflate_free(coder);
-    return written;
+    return is_fine;
 }
 
-bool pag_extras_write(const pagella_extras *e, uint8_t *to, size_t *size) {
-    *size = 0;
+/* A chunk of bytes behind some that always stand in front. */
+static bool write_note(const char *name, const uint8_t *front, size_t front_size, const uint8_t *note, size_t size,
+                       pag_buffer *to) {
+    uint8_t head[PAG_CHUNK_HEAD];
+    uint8_t end[PAG_CHUNK_END];
+    pag_store_number(head, (uint32_t)(front_size + size));
+    memcpy(head + 4, name, 4);
+    pag_store_number(end, pag_crc(pag_crc(pag_crc(0, head + 4, 4), front, front_size), note, size));
+    return pag_buffer_add(to, head, sizeof head) && pag_buffer_add(to, front, front_size) &&
+           pag_buffer_add(to, note, size) && pag_buffer_add(to, end, sizeof end);
+}
+
+bool pag_extras_write(const pagella_extras *e, pag_buffer *to) {
     if (e == NULL) {
         return true;
     }
-    uint8_t *const start = to;
-    to += write_all_numbers(e, to);
-    if (e->icc_size != 0U) {
-        const size_t written = write_profile(e->icc, e->icc_size, to);
-        if (written == 0U) {
-            return false;
-        }
-        to += written;
-    }
-    if (e->exif_size != 0U) {
-        memcpy(to + PAG_CHUNK_HEAD, e->exif, e->exif_size);
-        to += pag_end_chunk(to, "eXIf", e->exif_size);
-    }
-    if (e->xmp_size != 0U) {
-        memcpy(to + PAG_CHUNK_HEAD, xmp_front, XMP_FRONT);
-        memcpy(to + PAG_CHUNK_HEAD + XMP_FRONT, e->xmp, e->xmp_size);
-        to += pag_end_chunk(to, "iTXt", XMP_FRONT + e->xmp_size);
-    }
-    *size = (size_t)(to - start);
-    return true;
+    uint8_t numbers[NUMBERS_ROOM];
+    return pag_buffer_add(to, numbers, write_all_numbers(e, numbers)) &&
+           (e->icc_size == 0U || write_profile(e->icc, e->icc_size, to)) &&
+           (e->exif_size == 0U || write_note("eXIf", xmp_front, 0, e->exif, e->exif_size, to)) &&
+           (e->xmp_size == 0U || write_note("iTXt", xmp_front, XMP_FRONT, e->xmp, e->xmp_size, to));
 }
 
 /* Bytes of the file, or some that were made. */

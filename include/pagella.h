@@ -9,9 +9,10 @@
  * Writes and reads PNG pictures of up to 16 bits a channel.
  *
  * Unless a comment says otherwise, pointers are not null and are used only during the call that they are passed to. A
- * function that fails leaves its results as they were, all but the pixels of a picture that it was reading. There is no
- * global state: any number of threads may use the library at once, each with its own arguments. Rows go from top to
- * bottom, each one stride bytes behind the one before. A stride is at least the bytes of the pixels in a row.
+ * context can be anything, and goes to the function beside it. A function that fails leaves its results as they were,
+ * all but the pixels of a picture that it was reading. There is no global state: any number of threads may use the
+ * library at once, each with its own arguments. Rows go from top to bottom, each one stride bytes behind the one before.
+ * A stride is at least the bytes of the pixels in a row.
  */
 #ifdef __cplusplus
 extern "C" {
@@ -22,6 +23,8 @@ typedef enum pagella_status {
     PAGELLA_NO_MEMORY,
     PAGELLA_BAD_ARGUMENT,
     PAGELLA_TOO_LARGE, /* more than the format or a limit of the caller allows */
+    PAGELLA_SOURCE_FAILED, /* a function that gives rows returned false */
+    PAGELLA_SINK_FAILED, /* a function that takes bytes or rows returned false */
     PAGELLA_NOT_PNG,
     PAGELLA_CUT_OFF, /* the file ends too early */
     PAGELLA_DAMAGED, /* the file breaks the rules of the format */
@@ -113,6 +116,33 @@ typedef struct pagella_options {
 pagella_status pagella_write(const pagella_picture *picture, const pagella_options *options, uint8_t **file,
                              size_t *size);
 
+/* Rows asked for once, from top to bottom, by one thread at a time but not always the same one. */
+typedef struct pagella_rows {
+    bool (*read)(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride);
+    void *context;
+    uint32_t width;
+    uint32_t height;
+    pagella_layout layout;
+    /* Pixels in this layout that hold all colours of the picture, up to 256, or null when there may be more. */
+    const uint8_t *colours;
+    uint32_t colour_count;
+} pagella_rows;
+
+/* Takes a file in pieces, one behind the other. */
+typedef struct pagella_sink {
+    bool (*write)(void *context, const uint8_t *data, size_t size);
+    void *context;
+} pagella_sink;
+
+/*
+ * Writes rows that a function gives, to a sink, in the memory of about a megabyte for each thread, however long the
+ * picture is. The sink is called by one thread at a time, but not always the same one. Up to 8 MiB of pixels are looked
+ * at as a whole, and give the same file as pagella_write. Of more the library knows only what the layout says, so that
+ * one of grey or without alpha makes the file smaller, and so do the colours. A pixel of another colour than those is a
+ * bad argument. What the sink got is only of use when the call succeeds.
+ */
+pagella_status pagella_write_rows(const pagella_rows *rows, const pagella_options *options, const pagella_sink *sink);
+
 typedef struct pagella_info {
     uint32_t width;
     uint32_t height;
@@ -137,6 +167,19 @@ pagella_status pagella_read(const uint8_t *file, size_t size, const pagella_opti
 /* The same into new memory that pagella_free releases, whose rows follow without gaps. info may be null. */
 pagella_status pagella_read_new(const uint8_t *file, size_t size, const pagella_options *options, pagella_layout layout,
                                 uint8_t **pixels, pagella_info *info);
+
+/* Takes rows from top to bottom, by one thread at a time but not always the same one. */
+typedef struct pagella_rows_sink {
+    bool (*write)(void *context, uint32_t first_row, uint32_t rows, const uint8_t *pixels, size_t stride);
+    void *context;
+} pagella_rows_sink;
+
+/*
+ * Gives a picture to a sink, some rows at a time. This takes some megabytes and, for a file that this library did not
+ * write, as much as that has. Interlaced ones are held whole. What the sink got is only of use when the call succeeds.
+ */
+pagella_status pagella_read_rows(const uint8_t *file, size_t size, const pagella_options *options,
+                                 pagella_layout layout, const pagella_rows_sink *sink);
 
 /*
  * Gives what a file says beside its pixels, in one block of memory that pagella_free releases. Parts that are damaged or

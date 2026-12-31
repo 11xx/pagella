@@ -24,6 +24,7 @@ typedef struct pag_plan {
     size_t row_bytes; /* without the byte of the filter */
     uint32_t step; /* bytes of a pixel, or 1 */
     bool has_few_colours, is_opaque; /* so far */
+    bool is_told; /* the caller named the colours, and there may still be others */
     uint32_t colour_count; /* for indexed and grey pictures */
     uint32_t colours[256]; /* red at the bottom, alpha at the top */
     /* Where to find the index of a colour: places hold it and 1, or 0 while they are free. */
@@ -43,14 +44,17 @@ typedef enum pag_profile {
  * takes, and ends. room is for four bytes a pixel.
  */
 void pag_plan_begin(pag_plan *plan, pagella_layout layout, uint32_t width);
+/* Begins with only what the layout says, for rows that cannot be looked at. */
+void pag_plan_assume(pag_plan *plan, pagella_layout layout, uint32_t width);
 void pag_plan_look(pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room);
 void pag_plan_end(pag_plan *plan, pag_profile profile);
 
 /*
  * Turns rows into those of the file, each behind the byte of its filter. The first one is filtered as if nothing were
- * above it. lines have 64 bytes to spare behind, and room is as large as the function behind this one says.
+ * above it. lines have 64 bytes to spare behind, and room is as large as the function behind this one says. False when
+ * a pixel has a colour that the plan has not seen.
  */
-void pag_rows_filter(const pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
+bool pag_rows_filter(const pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
                      uint8_t *room);
 size_t pag_rows_room(const pag_plan *plan);
 

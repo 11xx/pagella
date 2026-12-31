@@ -6,6 +6,7 @@ The version follows the [PVP](https://pvp.haskell.org/): in `0.1.0` the first tw
 
 - Writes pictures of 8 and 16 bits a channel, in colour or grey, with or without alpha and with red or blue first, as PNG with one default setting, on many threads. The file does not depend on how many.
 - Leaves out what the pixels do not need: an alpha that is full everywhere, colours where all is grey, and the lower 8 of 16 bits when they repeat the upper ones.
+- Writes a picture whose rows come from a function to a sink, and gives the rows of a file to one, in the same memory however long the page is.
 - Reads all still PNG files, within a memory limit, into the same layouts. Files that are broken, cut off or not supported give a status that says so.
 - Reads its own files on many threads.
 - Writes and gives back what a file says beside its pixels: ICC profiles, the other ways to say what colours mean, Exif, XMP, the density of the pixels, and the screen on which bright pictures were graded.

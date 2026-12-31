@@ -9,6 +9,10 @@
 
 The filtered rows are cut into pieces of 256 KiB. Each is coded by itself, on any thread, and refers to nothing before it. That makes files 0.6% larger. The pieces are the same for any number of threads, and so is the file.
 
+A piece that is done before the ones in front of it is copied and waits. No thread gets more than a few pieces ahead, so the memory does not grow with the picture. (`pieces_out.c`)
+
+Rows from a function take the same way: one thread after another asks for the rows of the next piece and then codes them. The kind of the file has to be known before the first pixel is written, though. Pictures of up to 8 MiB are therefore looked at whole. For longer ones only the layout counts, and the colours that the caller names. (`write.c`)
+
 ## The chunk `piEC`
 
 It stands before the pixels and holds one number of 32 bits, the most significant byte first: how many rows each piece has, but for the last one, which may have fewer. It promises that
@@ -25,6 +29,7 @@ The name says that the chunk is private, that readers may skip it, and that prog
 - Literals are looked up with 11 bits, which give up to three of them at once. Copies move 32 bytes at a time. (`inflate.c`)
 - Most filters need the pixel to the left, so a row cannot be split up. Four rows are restored at once instead, each two pixels behind the one above, and by then what it needs from there is finished. (`unfilter.c`)
 - Pixels go straight from that into the caller's layout. All other steps stay within the cache of a processor core.
+- Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
 - Checksums use the carry-less multiplication of the processor. They are always checked.
 
 ## Colours and notes
@@ -45,6 +50,7 @@ Profiles, numbers for colours, Exif and XMP pass through the library as they are
 - writes random pictures of 8 and of 16 bits with one thread and with several, compares the files, and reads them with libpng and by itself;
 - reads files that were broken in many ways, most of them with checksums that were made right again;
 - sends profiles and notes through files to libpng and back, and the other way round;
+- writes rows from a function and gives rows to one, compares both with the ways through memory, and lets each call fail;
 - lets each request for memory fail in turn.
 
 All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read in pieces are the same as in order.

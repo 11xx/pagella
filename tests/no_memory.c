@@ -87,7 +87,55 @@ static void run_out_of_deep_pictures(void) {
     }
 }
 
+typedef struct long_file {
+    uint8_t bytes[200000];
+    size_t size;
+} long_file;
+
+static bool add_bytes(void *context, const uint8_t *data, size_t size) {
+    long_file *f = context;
+    CHECK(size <= sizeof f->bytes - f->size);
+    memcpy(f->bytes + f->size, data, size);
+    f->size += size;
+    return true;
+}
+
+static bool give_stripes(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    (void)context;
+    for (uint32_t y = 0; y < rows; ++y) {
+        memset(pixels + y * stride, (int)((first_row + y) / 9U % 200U), stride);
+    }
+    return true;
+}
+
+static bool look_at_stripes(void *context, uint32_t first_row, uint32_t rows, const uint8_t *pixels, size_t stride) {
+    (void)context;
+    for (uint32_t y = 0; y < rows; ++y) {
+        CHECK(pixels[y * stride + 5U] == (first_row + y) / 9U % 200U);
+    }
+    return true;
+}
+
+static void run_out_of_rows(void) {
+    static long_file file;
+    const pagella_options options = {.threads = 3};
+    const pagella_rows rows = {.read = give_stripes, .width = 1000, .height = 9000, .layout = PAGELLA_GREY};
+    const pagella_rows_sink sink = {look_at_stripes, NULL};
+    for (int n = 0, is_over = 0; is_over == 0; ++n) {
+        file.size = 0;
+        atomic_store(&left, n);
+        pagella_status status = pagella_write_rows(&rows, &options, &(pagella_sink){add_bytes, &file});
+        if (status == PAGELLA_OK) {
+            status = pagella_read_rows(file.bytes, file.size, &options, PAGELLA_GREY, &sink);
+        }
+        is_over = atomic_load(&left) >= 0;
+        atomic_store(&left, -1);
+        CHECK(status == PAGELLA_OK || status == PAGELLA_NO_MEMORY);
+    }
+}
+
 int main(void) {
+    run_out_of_rows();
     run_out_of_extras();
     run_out_of_deep_pictures();
     uint8_t *p = __real_malloc(WIDTH * HEIGHT * 3);

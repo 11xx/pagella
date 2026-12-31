@@ -7,6 +7,7 @@
 #include <png.h>
 
 #include "pagella.h"
+#include "rows_sink.h"
 
 #include "theirs.h"
 
@@ -95,6 +96,8 @@ static int reads_same(const uint8_t *file, size_t size, uint32_t threads) {
                    (bytes == 3U || b[3] == (has_alpha ? a[3] : 255));
         }
     }
+    check_rows(file, size, &(pagella_options){.threads = threads}, layout, same ? PAGELLA_OK : PAGELLA_DAMAGED, mine,
+               stride);
     free(mine);
     free(theirs);
     return same;

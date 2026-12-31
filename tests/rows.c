@@ -1,0 +1,197 @@
+/* rows first count: writes pictures whose rows come from a function into a sink. Small ones have to give the file that
+ * they give from memory, long ones the same for any number of threads and with exact pixels. */
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "layouts.h"
+#include "pagella.h"
+#include "rows_sink.h"
+
+static uint64_t state;
+
+static uint32_t any(uint32_t below) {
+    state = state * UINT64_C(6364136223846793005) + 1442695040888963407U;
+    return (uint32_t)((state >> 33U) % below);
+}
+
+/* A picture that is drawn as it is asked for. */
+typedef struct drawn {
+    pagella_rows rows;
+    uint32_t next, calls, most_calls; /* it fails after so many, but for 0 */
+    const uint8_t *set; /* pixels to choose from, or null for slopes with noise */
+    uint32_t set_count;
+} drawn;
+
+static bool draw_rows(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    drawn *d = context;
+    const uint32_t bytes = bytes_of(d->rows.layout);
+    CHECK(first_row == d->next && rows > 0U && rows <= d->rows.height - first_row);
+    CHECK(stride >= (size_t)d->rows.width * bytes);
+    d->calls += 1U;
+    if (d->most_calls != 0U && d->calls > d->most_calls) {
+        CHECK(d->calls == d->most_calls + 1U);
+        return false;
+    }
+    for (uint32_t y = first_row; y < first_row + rows; ++y) {
+        uint8_t *row = pixels + (y - first_row) * stride;
+        for (uint32_t x = 0; x < d->rows.width; ++x) {
+            const uint32_t noise = (x * 2654435761U ^ y * 40503U) * 2246822519U >> 28U;
+            if (d->set != NULL) {
+                const uint32_t i = (noise < 14U ? x / 9U * 7U + y / 11U : noise + x) % d->set_count;
+                memcpy(row + (size_t)x * bytes, d->set + (size_t)i * bytes, bytes);
+                continue;
+            }
+            for (uint32_t k = 0; k < bytes; ++k) {
+                row[(size_t)x * bytes + k] = (uint8_t)(x / 3U + y / 2U * k + noise);
+            }
+        }
+    }
+    d->next += rows;
+    return true;
+}
+
+typedef struct bytes {
+    uint8_t *at;
+    size_t size, room;
+    uint32_t calls, most_calls;
+} bytes;
+
+static bool add_bytes(void *context, const uint8_t *data, size_t size) {
+    bytes *b = context;
+    b->calls += 1U;
+    if (b->most_calls != 0U && b->calls > b->most_calls) {
+        CHECK(b->calls == b->most_calls + 1U);
+        return false;
+    }
+    if (b->room - b->size < size) {
+        b->room = (b->room + size) * 2U;
+        b->at = realloc(b->at, b->room);
+        CHECK(b->at != NULL);
+    }
+    memcpy(b->at + b->size, data, size);
+    b->size += size;
+    return true;
+}
+
+static pagella_status write_drawn(drawn *d, uint32_t threads, bytes *b) {
+    d->next = d->calls = 0;
+    d->rows.read = draw_rows;
+    d->rows.context = d;
+    return pagella_write_rows(&d->rows, &(pagella_options){.threads = threads}, &(pagella_sink){add_bytes, b});
+}
+
+/* Every call may be the one that fails, and then nothing is asked for again. */
+static void fail_somewhere(drawn *d, uint32_t sink_calls) {
+    d->most_calls = 1U + any(d->calls);
+    const uint32_t all = d->calls;
+    bytes b = {0};
+    CHECK(write_drawn(d, 1U + any(6), &b) == (all > d->most_calls ? PAGELLA_SOURCE_FAILED : PAGELLA_OK));
+    d->most_calls = 0;
+    b.size = b.calls = 0;
+    b.most_calls = 1U + any(sink_calls);
+    CHECK(write_drawn(d, 1U + any(6), &b) == (sink_calls > b.most_calls ? PAGELLA_SINK_FAILED : PAGELLA_OK));
+    free(b.at);
+}
+
+static uint64_t go_through(uint64_t sum) {
+    enum { SET = 300 };
+    drawn d = {.rows = {.layout = (pagella_layout)any(LAYOUTS)}};
+    const uint32_t bytes_each = bytes_of(d.rows.layout);
+    const uint32_t is_long = any(3) == 0U;
+    d.rows.width = 1U + any(is_long != 0U ? 2500 : 200);
+    d.rows.height = is_long != 0U ? (9U << 20U) / (d.rows.width * bytes_each) + any(300) : 1U + any(300);
+    static uint8_t set[SET * 8];
+    for (size_t i = 0; i < sizeof set; ++i) {
+        set[i] = (uint8_t)any(256);
+    }
+    const uint32_t is_told = any(2);
+    if (any(3) != 0U) {
+        d.set = set;
+        d.set_count = 1U + any(any(2) != 0U ? 16 : 256);
+        d.rows.colours = is_told != 0U ? set : NULL;
+        d.rows.colour_count = is_told != 0U ? d.set_count : 0U;
+    }
+    const uint32_t w = d.rows.width;
+    const uint32_t h = d.rows.height;
+    const size_t stride = (size_t)w * bytes_each;
+    bytes a = {0};
+    bytes b = {0};
+    CHECK(write_drawn(&d, 1, &a) == PAGELLA_OK && write_drawn(&d, 2U + any(7), &b) == PAGELLA_OK);
+    CHECK(d.next == h && a.size == b.size && memcmp(a.at, b.at, a.size) == 0);
+    for (size_t i = 0; i < a.size; ++i) {
+        sum = (sum ^ a.at[i]) * UINT64_C(0x100000001B3);
+    }
+    uint8_t *pixels = malloc(stride * h);
+    CHECK(pixels != NULL);
+    d.next = d.calls = 0;
+    CHECK(draw_rows(&d, 0, h, pixels, stride));
+    uint8_t *back = NULL;
+    CHECK(pagella_read_new(a.at, a.size, NULL, d.rows.layout, &back, NULL) == PAGELLA_OK);
+    const int has_x = strchr(looks[d.rows.layout].order, 'X') != NULL;
+    for (size_t i = 0; i < stride * h; ++i) {
+        CHECK((has_x && i % 4U == 3U) || back[i] == pixels[i]);
+    }
+    check_rows(a.at, a.size, &(pagella_options){.threads = 1U + any(6)}, d.rows.layout, PAGELLA_OK, back, stride);
+    pagella_free(back);
+    if (is_long == 0U) {
+        const pagella_picture picture = {
+            .pixels = pixels, .stride = stride, .width = w, .height = h, .layout = d.rows.layout};
+        uint8_t *file = NULL;
+        size_t size = 0;
+        CHECK(pagella_write(&picture, NULL, &file, &size) == PAGELLA_OK);
+        CHECK(size == a.size && memcmp(file, a.at, size) == 0);
+        pagella_free(file);
+    }
+    d.next = d.calls = 0;
+    b.size = b.calls = 0;
+    CHECK(write_drawn(&d, 1, &b) == PAGELLA_OK);
+    fail_somewhere(&d, b.calls);
+    free(pixels);
+    free(a.at);
+    free(b.at);
+    return sum;
+}
+
+/* A colour that the caller did not name. */
+static void miss_colours(void) {
+    static uint8_t grey[256 * 4];
+    for (uint32_t i = 0; i < 256U; ++i) {
+        memset(grey + (size_t)i * 4U, (int)i, 3);
+        grey[i * 4U + 3U] = 255;
+    }
+    static const uint8_t strange[8] = {1, 2, 3, 255, 9, 9, 9, 254};
+    for (uint32_t count = 2; count <= 256U; count += 254U) { /* by index, and as grey */
+        for (uint32_t i = 0; i < 3U; ++i) {
+            drawn d = {.rows = {.width = 2000, .height = 1200, .layout = PAGELLA_RGBA}};
+            d.rows.colours = grey;
+            d.rows.colour_count = count;
+            d.set = i < 2U ? strange + (size_t)i * 4U : grey;
+            d.set_count = i < 2U ? 1U : count;
+            bytes b = {0};
+            CHECK(write_drawn(&d, 3, &b) == (i < 2U ? PAGELLA_BAD_ARGUMENT : PAGELLA_OK));
+            free(b.at);
+        }
+    }
+    drawn d = {.rows = {.width = 5, .height = 5, .colour_count = 1}};
+    bytes b = {0};
+    CHECK(write_drawn(&d, 1, &b) == PAGELLA_BAD_ARGUMENT);
+    d.rows = (pagella_rows){.width = 5, .height = 5, .colours = grey, .colour_count = 257};
+    CHECK(write_drawn(&d, 1, &b) == PAGELLA_BAD_ARGUMENT && b.at == NULL);
+}
+
+int main(int argc, char **argv) {
+    const uint32_t first = argc > 1 ? (uint32_t)atoi(argv[1]) : 0;
+    const uint32_t count = argc > 2 ? (uint32_t)atoi(argv[2]) : 100;
+    uint64_t sum = UINT64_C(0xCBF29CE484222325);
+    miss_colours();
+    for (uint32_t n = first; n < first + count; ++n) {
+        state = n * UINT64_C(0x9E3779B97F4A7C15) + 3U;
+        any(2);
+        sum = go_through(sum);
+    }
+    printf("%u pictures from %u in rows: all the same, sum %016" PRIx64 "\n", count, first, sum);
+    return 0;
+}

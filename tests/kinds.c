@@ -9,6 +9,7 @@
 #include "check.h"
 #include "layouts.h"
 #include "pagella.h"
+#include "rows_sink.h"
 #include "sums.h"
 
 static uint64_t state;
@@ -209,6 +210,7 @@ static void compare(const bytes *b, const uint8_t *theirs, const pagella_info *i
             CHECK(!fits || holds(layout, mine + y * stride + (size_t)x * size, rgba, bits));
         }
     }
+    check_rows(file, b->size, NULL, layout, status, mine, stride);
     free(file);
     free(mine);
 }

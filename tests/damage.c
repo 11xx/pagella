@@ -9,6 +9,7 @@
 #include "check.h"
 #include "layouts.h"
 #include "pagella.h"
+#include "rows_sink.h"
 #include "same.h"
 #include "sums.h"
 
@@ -56,6 +57,9 @@ static void read_once(const uint8_t *file, size_t size, size_t memory) {
         CHECK((read == PAGELLA_OK) == (pixels != NULL));
         const int fits = info.bits <= looks[layout].bits && (info.is_grey || !is_grey_layout(layout));
         CHECK(fits || read != PAGELLA_OK);
+        if (memory == 0U) {
+            check_rows(exact, size, &options, layout, read, pixels, (size_t)info.width * bytes_of(layout));
+        }
         pagella_free(pixels);
         check_extras(exact, size, &options);
     }

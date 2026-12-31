@@ -3,6 +3,7 @@
 
 #include "check.h"
 #include "pagella.h"
+#include "rows_sink.h"
 #include "same.h"
 
 /* For clang's libFuzzer: anything may be read, and whatever is read has to be the same in another layout. */
@@ -23,6 +24,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     for (size_t i = 0; first == PAGELLA_OK && i < (size_t)info.width * info.height; ++i) {
         CHECK(a[i * 4U] == b[i * 3U + 2U] && a[i * 4U + 1U] == b[i * 3U + 1U] && a[i * 4U + 2U] == b[i * 3U]);
     }
+    check_rows(data, size, &options, PAGELLA_RGBA, first, a, (size_t)info.width * 4U);
     /* Layouts of 16 bits hold everything, and those of grey what is grey. */
     uint16_t *wide = NULL;
     uint8_t *bytes = NULL;

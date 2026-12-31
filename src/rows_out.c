@@ -177,6 +177,17 @@ void pag_plan_begin(pag_plan *l, pagella_layout layout, uint32_t width) {
     };
 }
 
+void pag_plan_assume(pag_plan *l, pagella_layout layout, uint32_t width) {
+    pag_plan_begin(l, layout, width);
+    l->has_few_colours = false;
+    l->is_opaque = !may_have_alpha(l);
+    l->facts = (pag_facts){
+        .is_narrow = l->shape.bits == 8U,
+        .is_opaque = !pag_shape_has_alpha(&l->shape),
+        .is_grey = pag_shape_is_grey(&l->shape),
+    };
+}
+
 static void look_deep(pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room) {
     pag_deep_look(&l->shape, pixels, stride, l->width, rows, &l->facts);
     l->has_few_colours = l->has_few_colours && l->facts.is_narrow;
@@ -229,12 +240,13 @@ void pag_plan_end(pag_plan *l, pag_profile profile) {
     l->row_bytes = (size_t)l->width * l->step;
 }
 
-static inline __attribute__((always_inline)) void index_with(const pag_plan *l, const uint8_t *from, uint8_t *to,
+static inline __attribute__((always_inline)) bool index_with(const pag_plan *l, const uint8_t *from, uint8_t *to,
                                                              uint32_t bytes) {
     const uint32_t width = l->width;
     const uint32_t always = may_have_alpha(l) ? 0U : 0xFF000000U;
     uint32_t last = ~load_pixel(from, bytes, always);
     uint32_t index = 0;
+    uint32_t all = 0; /* an index that is not there has all bits */
     for (uint32_t x = 0; x < width; ++x) {
         const uint32_t v = load_pixel(from + (size_t)x * bytes, bytes, always);
         if (v == last) {
@@ -245,8 +257,10 @@ static inline __attribute__((always_inline)) void index_with(const pag_plan *l, 
         }
         last = v;
         index = l->place[find_place(l, v)] - 1U;
+        all |= index;
         to[x] = (uint8_t)index;
     }
+    return all <= 255U;
 }
 
 /* Puts samples of few bits together, the first one at the top of a byte. */
@@ -261,8 +275,18 @@ static void pack_bits(uint8_t *row, uint32_t width, uint32_t bits) {
     }
 }
 
+/* Whether a row is grey, and full where it may have alpha. */
+static bool is_grey_row(const uint8_t *row, uint32_t width, uint32_t bytes, bool has_alpha) {
+    uint32_t differs = 0;
+    for (size_t x = 0; x < width; ++x) {
+        const uint8_t *p = row + x * bytes;
+        differs |= (uint32_t)((p[0] ^ p[1]) | (p[0] ^ p[2])) | (has_alpha ? p[3] ^ 255U : 0U);
+    }
+    return differs == 0U;
+}
+
 /* room is for a row of indices, which may be longer than that of the file. */
-static void index_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
+static bool index_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
     const uint32_t width = l->width;
     const uint32_t bytes = bytes_of(l->layout);
     if (l->kind == PAG_GREY) {
@@ -275,18 +299,15 @@ static void index_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8
                 to[x] = from[(size_t)x * 4U];
             }
         }
-        return;
+        return !l->is_told || is_grey_row(from, width, bytes, may_have_alpha(l));
     }
     uint8_t *indices = (l->bits == 8U) ? to : room;
-    if (bytes == 3U) {
-        index_with(l, from, indices, 3);
-    } else {
-        index_with(l, from, indices, 4);
-    }
+    const bool is_fine = (bytes == 3U) ? index_with(l, from, indices, 3) : index_with(l, from, indices, 4);
     if (l->bits != 8U) {
         pack_bits(room, width, l->bits);
         memcpy(to, room, l->row_bytes);
     }
+    return is_fine;
 }
 
 #if PAG_X86
@@ -535,10 +556,10 @@ static PAG_AVX2 void filter_rows_avx2(const pag_plan *l, uint32_t count, uint8_t
 }
 #endif
 
-static void fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
+static bool fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
     if (l->is_deep && !l->has_few_colours) {
         pag_deep_pack(&l->shape, from, l->width, l->kind, l->bits, to);
-        return;
+        return true;
     }
     if (l->is_deep) {
         uint8_t *rgba = room + l->width + PAG_ROWS_BEHIND;
@@ -546,10 +567,10 @@ static void fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_
         from = rgba;
     }
     if (l->has_few_colours) {
-        index_row(l, from, to, room);
-    } else {
-        pack_row(l, from, to);
+        return index_row(l, from, to, room);
     }
+    pack_row(l, from, to);
+    return true;
 }
 
 size_t pag_rows_room(const pag_plan *l) {
@@ -557,21 +578,23 @@ size_t pag_rows_room(const pag_plan *l) {
     return row + PAG_ROWS_BEHIND + ((l->is_deep && l->has_few_colours) ? (size_t)l->width * 4U + PAG_ROWS_BEHIND : 0U);
 }
 
-void pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
+bool pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
                      uint8_t *room) {
+    bool is_fine = true;
     for (uint32_t i = 0; i < count; ++i) {
         uint8_t *to = lines + i * (l->row_bytes + 1U);
         to[0] = PAG_NONE;
-        fill_row(l, pixels + i * stride, to + 1, room);
+        is_fine = fill_row(l, pixels + i * stride, to + 1, room) && is_fine;
     }
     if (l->has_few_colours && !(l->is_deep && l->kind == PAG_GREY)) {
-        return;
+        return is_fine;
     }
 #if PAG_X86
     if (pag_cpu_has_avx2()) {
         filter_rows_avx2(l, count, lines, room);
-        return;
+        return is_fine;
     }
 #endif
     filter_rows(l, count, lines, room);
+    return is_fine;
 }
