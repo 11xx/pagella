@@ -10,7 +10,7 @@
 
 enum {
     BASE = 65521,
-    RUN = 5536, /* bytes whose sums fit into 32 bits, whole steps of 32 */
+    RUN = 5504, /* bytes whose sums fit into 32 bits, whole steps of 64 */
 };
 
 /* What each byte does to the checksum, by itself and with 1 to 7 bytes behind it. */
@@ -105,7 +105,7 @@ uint32_t pag_crc(uint32_t crc, const uint8_t *data, size_t size) {
 }
 
 #if PAG_X86
-/* Whole steps of 32 bytes, at most RUN bytes. */
+/* Whole steps of 64 bytes, at most RUN bytes. */
 static PAG_AVX2 void add_quickly(uint32_t *low, uint32_t *high, const uint8_t *p, size_t size) {
     const __m256i weights = _mm256_setr_epi8(32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14,
                                              13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
@@ -113,24 +113,29 @@ static PAG_AVX2 void add_quickly(uint32_t *low, uint32_t *high, const uint8_t *p
     const __m256i ones = _mm256_set1_epi16(1);
     __m256i sum = zero;
     __m256i before = zero; /* the sum in front of each step */
+    __m256i early = zero; /* the sum of the first halves of the steps, which stand 32 bytes further from the end */
     __m256i inside = zero;
-    const uint32_t steps = (uint32_t)(size / 32U);
-    for (uint32_t i = 0; i < steps; ++i, p += 32) {
+    const uint32_t steps = (uint32_t)(size / 64U);
+    for (uint32_t i = 0; i < steps; ++i, p += 64) {
         const __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)p);
+        const __m256i w = _mm256_loadu_si256((const __m256i *)(const void *)(p + 32));
+        const __m256i v_sum = _mm256_sad_epu8(v, zero);
         before = _mm256_add_epi32(before, sum);
-        sum = _mm256_add_epi32(sum, _mm256_sad_epu8(v, zero));
-        inside = _mm256_add_epi32(inside, _mm256_madd_epi16(_mm256_maddubs_epi16(v, weights), ones));
+        early = _mm256_add_epi32(early, v_sum);
+        sum = _mm256_add_epi32(sum, _mm256_add_epi32(v_sum, _mm256_sad_epu8(w, zero)));
+        /* A pair is at most 255 * 63, so two of them fit into 16 bits with a sign. */
+        const __m256i pairs = _mm256_add_epi16(_mm256_maddubs_epi16(v, weights), _mm256_maddubs_epi16(w, weights));
+        inside = _mm256_add_epi32(inside, _mm256_madd_epi16(pairs, ones));
     }
-    uint32_t s[8];
-    uint32_t b[8];
-    uint32_t n[8];
-    _mm256_storeu_si256((__m256i *)(void *)s, sum);
-    _mm256_storeu_si256((__m256i *)(void *)b, before);
-    _mm256_storeu_si256((__m256i *)(void *)n, inside);
-    *high += *low * steps * 32U;
+    uint32_t parts[4][8];
+    _mm256_storeu_si256((__m256i *)(void *)parts[0], sum);
+    _mm256_storeu_si256((__m256i *)(void *)parts[1], before);
+    _mm256_storeu_si256((__m256i *)(void *)parts[2], early);
+    _mm256_storeu_si256((__m256i *)(void *)parts[3], inside);
+    *high += *low * steps * 64U;
     for (int i = 0; i < 8; ++i) {
-        *low += s[i];
-        *high += b[i] * 32U + n[i];
+        *low += parts[0][i];
+        *high += parts[1][i] * 64U + parts[2][i] * 32U + parts[3][i];
     }
 }
 #endif
@@ -150,7 +155,7 @@ uint32_t pag_adler(uint32_t adler, const uint8_t *data, size_t size) {
         size_t done = 0;
 #if PAG_X86
         if (pag_cpu_has_avx2()) {
-            done = part & ~(size_t)31U;
+            done = part & ~(size_t)63U;
             add_quickly(&low, &high, data, done);
             high %= BASE;
         }
