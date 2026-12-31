@@ -137,12 +137,12 @@ typedef struct pagella_sink {
 } pagella_sink;
 
 /*
- * Writes rows that a function gives, to a sink, in the memory of about a megabyte for each thread, however long the
- * picture is. The sink is called by one thread at a time, but not always the same one. Up to 8 MiB of pixels are looked
- * at as a whole, and give the same file as pagella_write. Of more the library knows only what the layout says, so that
- * one of grey or without alpha makes the file smaller, and so do the colours. A pixel of another colour than those is a
- * bad argument, unless the file can hold it all the same: it is never written as another one. What the sink got is only
- * of use when the call succeeds.
+ * Writes rows that a function gives, to a sink, in memory that does not grow with the height: up to 8 MB for each
+ * thread, or 16 MB with is_read_often, and more only where ten rows take that much. The sink is called by one thread at
+ * a time, but not always the same one. Up to 8 MiB of pixels are kept and looked at as a whole, and give the same file
+ * as pagella_write. Of more the library knows only what the layout says, so that one of grey or without alpha makes the
+ * file smaller, and so do the colours. A pixel of another colour than those is a bad argument, unless the file can hold
+ * it all the same: it is never written as another one. What the sink got is only of use when the call succeeds.
  */
 pagella_status pagella_write_rows(const pagella_rows *rows, const pagella_options *options, const pagella_sink *sink);
 

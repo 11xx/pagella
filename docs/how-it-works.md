@@ -12,7 +12,7 @@ The filtered rows are cut into pieces of 256 KiB, or of a sixteenth of all rows 
 
 A piece that is done before the ones in front of it is copied and waits. No thread gets more than a few pieces ahead, so the memory does not grow with the picture. (`pieces_out.c`)
 
-Rows from a function take the same way: one thread after another asks for the rows of the next piece and then codes them. The kind of the file has to be known before the first pixel is written, though. Pictures of up to 8 MiB are therefore looked at whole. For longer ones only the layout counts, and the colours that the caller names. (`write.c`)
+Rows from a function take the same way: one thread after another asks for the rows of the next piece and then codes them. These pieces have no more than 4 MiB of pixels, which only matters where few colours are named: with two, pixels can take 64 times as much as their rows in the file. The kind of the file has to be known before the first pixel is written, though. Pictures of up to 8 MiB are therefore looked at whole. For longer ones only the layout counts, and the colours that the caller names. (`write.c`)
 
 ### For files that are read often
 

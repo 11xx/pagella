@@ -13,6 +13,7 @@
 enum {
     PIECE_BYTES = 256 * 1024, /* at least, */
     LARGE_PIECE_BYTES = 1024 * 1024, /* and at most, or when size counts more than time */
+    GIVEN_BYTES = 4 * 1024 * 1024, /* most pixels of a source in a piece, which can be 64 times its rows in the file */
     PIECES = 16, /* large pictures have at least so many, enough for threads */
     SLOWER = 2, /* writing takes longer than reading, so a thread pays for so many times fewer bytes */
     WAITING = 4, /* pieces for each thread that may be done before the ones in front of them */
@@ -243,13 +244,14 @@ static size_t bytes_of_piece(const pag_pieces *p, uint64_t all) {
 
 pagella_status pag_pieces_write(const pag_pieces *p, uint32_t *chunks) {
     job j = {.p = p, .line = p->plan->row_bytes + 1U, .adler = 1};
-    const size_t rows = bytes_of_piece(p, (uint64_t)p->height * j.line) / j.line;
-    j.piece_rows = (rows == 0U) ? 1U : (rows < p->height) ? (uint32_t)rows : p->height;
-    j.count = (p->height - 1U) / j.piece_rows + 1U;
+    size_t rows = bytes_of_piece(p, (uint64_t)p->height * j.line) / j.line;
     if (p->source != NULL) {
         const pag_shape shape = pag_shape_of(p->source->layout);
         j.given = (size_t)p->source->width * pag_shape_bytes(&shape);
+        rows = (rows < GIVEN_BYTES / j.given) ? rows : GIVEN_BYTES / j.given;
     }
+    j.piece_rows = (rows == 0U) ? 1U : (rows < p->height) ? (uint32_t)rows : p->height;
+    j.count = (p->height - 1U) / j.piece_rows + 1U;
     const size_t coded = coded_room(&j) * (p->is_thorough ? 2U : 1U);
     const size_t share = lines_room(&j) + pag_rows_room(p->plan) + coded + j.piece_rows * j.given;
     j.share = (share + 2U * PAG_DEFLATE_AROUND - 1U) & ~(size_t)(PAG_DEFLATE_AROUND - 1);

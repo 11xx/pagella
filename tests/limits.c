@@ -138,8 +138,38 @@ static pagella_status read_somehow(const file *f, uint32_t way, const pagella_op
     return status;
 }
 
+static bool draw_black(void *context, uint32_t first_row, uint32_t rows, uint8_t *to, size_t stride) {
+    (void)context, (void)first_row;
+    memset(to, 0, rows * stride);
+    return true;
+}
+
+static bool drop_bytes(void *context, const uint8_t *data, size_t size) {
+    (void)context, (void)data, (void)size;
+    return true;
+}
+
+/* A long picture of two colours, whose pixels take 32 or 64 times as much as its rows in the file. */
+static void write_long(pagella_layout layout, uint32_t threads, bool is_read_often) {
+    static const uint16_t colours[8] = {0, 0, 0, 0, 65535, 65535, 65535, 65535};
+    const pagella_rows rows = {.read = draw_black,
+                               .width = 4000,
+                               .height = 6000,
+                               .layout = layout,
+                               .colours = (const uint8_t *)colours + (layout == PAGELLA_RGBA ? 4 : 0),
+                               .colour_count = 2};
+    const pagella_options options = {.threads = threads, .is_read_often = is_read_often};
+    const size_t before = atomic_load(&taken);
+    atomic_store(&most_taken, before);
+    CHECK(pagella_write_rows(&rows, &options, &(pagella_sink){drop_bytes, NULL}) == PAGELLA_OK);
+    CHECK(atomic_load(&most_taken) - before < threads * (size_t)(is_read_often ? 16000000 : 8000000));
+}
+
 int main(void) {
     atomic_store(&left, -1);
+    for (uint32_t i = 0; i < 8U; ++i) {
+        write_long((i & 1U) != 0U ? PAGELLA_RGBA16 : PAGELLA_RGBA, (i & 2U) != 0U ? 3U : 1U, (i & 4U) != 0U);
+    }
     for (uint32_t way = 0; way < 6U; ++way) {
         const file f = write_file(way == 5U);
         const size_t before = atomic_load(&taken);
@@ -167,6 +197,6 @@ int main(void) {
         }
         pagella_free(f.at);
     }
-    printf("no way to read takes more than it may\n");
+    printf("no way takes more memory than it may\n");
     return 0;
 }
