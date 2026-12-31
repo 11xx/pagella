@@ -190,7 +190,7 @@ bool are_same(const buffer *old, const buffer *made, uint32_t threads) {
     pagella_info b;
     if (pagella_read_info(old->data, old->size, &a) != PAGELLA_OK ||
         pagella_read_info(made->data, made->size, &b) != PAGELLA_OK || a.width != b.width || a.height != b.height ||
-        a.has_colours != b.has_colours || a.is_animation != b.is_animation || a.loops != b.loops) {
+        a.has_colours != b.has_colours || a.is_animation != b.is_animation || (a.is_animation && a.loops != b.loops)) {
         return false;
     }
     film first = {0};

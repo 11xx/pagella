@@ -82,6 +82,7 @@ typedef enum fate {
 typedef struct pair {
     const uint8_t *old;
     const uint8_t *made;
+    bool are_moving;
 } pair;
 
 static bool have_same_kind(const pair *p) {
@@ -89,11 +90,15 @@ static bool have_same_kind(const pair *p) {
 }
 
 static fate fate_of(const chunk *c, const pair *p) {
-    static const char *const picture[] = {"IHDR", "IDAT", "IEND", "tRNS", "piEC", "acTL", "fcTL", "fdAT", NULL};
+    static const char *const picture[] = {"IHDR", "IDAT", "IEND", "tRNS", "piEC", NULL};
+    static const char *const moving[] = {"acTL", "fcTL", "fdAT", NULL};
     static const char *const colours[] = {"iCCP", "sRGB", "gAMA", "cHRM", "cICP", "mDCV", "cLLI", NULL};
     static const char *const samples[] = {"sBIT", "bKGD", NULL}; /* are written as the pixels are */
     if (is_one_of(c, picture) || (is_named(c, "PLTE") && p->old[COLOUR_KIND] == INDEXED)) {
         return PART_OF_PICTURE;
+    }
+    if (is_one_of(c, moving)) {
+        return p->are_moving ? PART_OF_PICTURE : LOST; /* an animation without frames is a still picture */
     }
     if (is_one_of(c, colours)) {
         return COLOURS;
@@ -110,11 +115,18 @@ static void append(buffer *out, const chunk *c) {
     out->size += c->size;
 }
 
+/* Room is left for saying that there are more. */
 static void add_lost(const char *name, char *dropped, size_t room) {
+    static const char more[] = " and more";
     const size_t used = strlen(dropped);
-    if (strstr(dropped, name) == NULL && used + strlen(name) + 3U < room) {
-        (void)snprintf(dropped + used, room - used, "%s%s", (used != 0U) ? ", " : "", name);
+    if (strstr(dropped, name) != NULL || strstr(dropped, more) != NULL) {
+        return;
     }
+    if (used + strlen(name) + 2U + sizeof more > room) {
+        memcpy(dropped + used, more, sizeof more);
+        return;
+    }
+    (void)snprintf(dropped + used, room - used, "%s%s", (used != 0U) ? ", " : "", name);
 }
 
 /* Names a chunk once. */
@@ -143,6 +155,7 @@ static const char *check(const buffer *old, const pair *p, char *dropped, size_t
     chunk c = {0};
     size_t end = SIGNATURE;
     bool is_over = false;
+    bool has_odd_times = false;
     while (!is_over && next_chunk(old, &c)) {
         const fate what = fate_of(&c, p);
         end += c.size;
@@ -156,9 +169,10 @@ static const char *check(const buffer *old, const pair *p, char *dropped, size_t
         if (what == LOST) {
             name_lost(&c, dropped, room);
         }
-        if (has_odd_time(&c)) {
-            add_lost("parts of milliseconds", dropped, room);
-        }
+        has_odd_times = has_odd_times || (p->are_moving && has_odd_time(&c));
+    }
+    if (has_odd_times) {
+        add_lost("parts of milliseconds", dropped, room);
     }
     if (!is_over) {
         return "has no end, and is left alone";
@@ -177,8 +191,18 @@ static void copy_some(const buffer *old, const pair *p, fate wanted, bool behind
     }
 }
 
+static bool is_moving(const buffer *file) {
+    chunk c = {0};
+    while (next_chunk(file, &c)) {
+        if (is_named(&c, "acTL")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const char *carry_over(const buffer *old, const buffer *made, buffer *out, char *dropped, size_t room) {
-    const pair p = {.old = old->data, .made = made->data};
+    const pair p = {.old = old->data, .made = made->data, .are_moving = is_moving(made)};
     dropped[0] = '\0';
     const char *error = check(old, &p, dropped, room);
     if (error != NULL) {

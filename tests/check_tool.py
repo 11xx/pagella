@@ -230,6 +230,12 @@ def check_profiles(place):
         )
 
 
+def check_many_losses(place):
+    names = [bytes((97 + i, 98, 67, 68)) for i in range(26)]
+    code, told, _ = run(png(place / "many.png", *((n, b"") for n in names)))
+    expect("a long list says that it is cut", code == 0 and told.endswith(b" and more\n"))
+
+
 def check_deep(place):
     made = place / "made.png"
     for kind in (0, 2, 4, 6):
@@ -284,6 +290,10 @@ def check_moving(place):
             f"an animation with {what} is left alone",
             code == 0 and b"left alone" in told and file.read_bytes() == before,
         )
+    data = moving(source, [(7, 1, 10), (9, 1, 10)]).read_bytes()
+    source.write_bytes(data.replace(*(chunk(b"acTL", struct.pack(">II", n, 3)) for n in (2, 0))))
+    code, told, _ = run("-f", "-o", made, source)
+    expect("one of no frames is a picture", code == 0 and told.endswith(b"without acTL, fcTL, fdAT\n"))
     whole = moving(source, [(7, 1, 10), (9, 1, 10), (11, 1, 10)]).read_bytes()
     source.write_bytes(whole[: -len(whole) // 4])
     expect(
@@ -453,6 +463,7 @@ for check in (
     check_chunks,
     check_profiles,
     check_deep,
+    check_many_losses,
     check_moving,
     check_all_kinds,
     check_damage,
