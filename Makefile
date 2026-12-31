@@ -104,6 +104,11 @@ $(OUT)/%.txt: $(OUT)/tests/% always
 	@mv $@.part $@
 	@tail -n 1 $@
 
+# gcc 13 on ARM leaves places taken where the sanitizer keeps the variables of functions that have returned. Once all are
+# taken it looks at every one of them in every call, and tests seem to hang. Elsewhere this check stays.
+RETURNED = $(if $(filter aarch64,$(shell uname -m)),$(if $(shell $(CC) --version | grep "Free Software"),\
+    detect_stack_use_after_return=0))
+
 # All builds have to pass, and to write the same files. Use it with -j.
 check: check-strict check-sanitized check-plain check-threads check-header
 	cmp $(OUT)/strict/random.txt $(OUT)/sanitized/random.txt
@@ -118,7 +123,8 @@ check: check-strict check-sanitized check-plain check-threads check-header
 check-strict:
 	$(MAKE) --no-print-directory OUT=$(OUT)/strict WERROR=-Werror test
 check-sanitized:
-	$(MAKE) --no-print-directory OUT=$(OUT)/sanitized WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)' test
+	ASAN_OPTIONS='$(ASAN_OPTIONS):$(strip $(RETURNED))' \
+	    $(MAKE) --no-print-directory OUT=$(OUT)/sanitized WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)' test
 check-plain:
 	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DPAG_PLAIN' test
 check-threads:
