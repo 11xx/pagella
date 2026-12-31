@@ -232,7 +232,7 @@ static inline __attribute__((always_inline)) bool build(uint32_t *table, code_li
 
 static bool use_codes(pag_inflate *z, const uint8_t *lengths, uint32_t literals, uint32_t distances) {
     code_list c;
-    if (lengths[END_SYMBOL] == 0U || !list_codes(&c, lengths, literals, false)) {
+    if (lengths[END_SYMBOL] == 0U || !list_codes(&c, lengths, literals, true)) {
         return false;
     }
     z->root = literal_root(&c, (size_t)(z->in.end - z->in.next) + (z->feed != NULL ? pag_feed_left(z->feed) : 0U));

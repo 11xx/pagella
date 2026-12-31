@@ -151,10 +151,47 @@ static void see_through_colours(void) {
     see_through((chunk){"tRNS", "\7", 1}, (chunk){"tRNS", "\1\1", 2}, 7, 255);
 }
 
-int main(void) {
-    go_on_behind_the_rows();
-    play_wide();
-    see_through_colours();
+/* The last block has a code of one symbol, its end, and none for distances. */
+static void end_alone(void) {
+    file f = begin(1, 1, 8, PAG_GREY);
+    odd o = {0};
+    put_bits(&o, 0x0178, 16);
+    put_bits(&o, 0, 8);
+    put_bits(&o, 0xFFFD0002U, 32);
+    put_bits(&o, 0x7700, 16);
+    put_bits(&o, 5, 3);
+    put_bits(&o, 0, 10);
+    put_bits(&o, 14, 4); /* 18 lengths for the code of lengths: 1 bit for 18, 2 bits for 0 and for 1 */
+    for (uint32_t i = 0; i < 18U; ++i) {
+        put_bits(&o, (i == 2U) ? 1 : (i == 3U || i == 17U) ? 2 : 0, 3);
+    }
+    put_bits(&o, 0, 1);
+    put_bits(&o, 127, 7); /* 138 zeros */
+    put_bits(&o, 0, 1);
+    put_bits(&o, 256 - 138 - 11, 7); /* the rest of them */
+    put_bits(&o, 3, 2); /* the end has 1 bit */
+    put_bits(&o, 1, 2); /* the only distance has none */
+    put_bits(&o, 0, 1);
+    put_bits(&o, 0, (8U - o.count) & 7U);
+    const uint32_t adler = pag_adler(1, (const uint8_t[2]){0, 0x77}, 2);
+    for (uint32_t i = 4; i > 0U; --i) {
+        put_bits(&o, adler >> (8U * (i - 1U)), 8);
+    }
+    add(&f, "IDAT", o.out, o.out_size);
+    uint8_t pixel = 0;
+    CHECK(pagella_read(f.at, f.size, NULL, PAGELLA_GREY, &pixel, 1) == PAGELLA_OK && pixel == 0x77U);
+    free(o.out);
+    free(f.at);
+}
+
+/* With a number it runs only that one of the cases. */
+int main(int argc, char **argv) {
+    void (*const cases[])(void) = {go_on_behind_the_rows, play_wide, see_through_colours, end_alone};
+    for (int i = 0; i < (int)(sizeof cases / sizeof *cases); ++i) {
+        if (argc < 2 || atoi(argv[1]) == i) {
+            cases[i]();
+        }
+    }
     printf("files made by hand: all as they should be\n");
     return 0;
 }
