@@ -8,6 +8,7 @@
 enum {
     COLOURS_ROOM = 256 * 4 + 2 * (PAG_CHUNK_HEAD + PAG_CHUNK_END),
     MOST_SIDE = 0x7FFFFFFF,
+    MOST_WIDTH = MOST_SIDE / 9, /* a row has up to 8 bytes a pixel and needs a chunk, which is no longer than a side */
 };
 
 bool pag_look_at_rows(pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t rows) {
@@ -36,7 +37,7 @@ pagella_status pag_check_write(uint32_t width, uint32_t height, pagella_layout l
     if (!pag_extras_are_sound(extras, pag_shape_is_grey(&shape))) {
         return PAGELLA_BAD_ARGUMENT;
     }
-    const bool is_large = width > MOST_SIDE / 8 || height > MOST_SIDE || pag_extras_are_long(extras);
+    const bool is_large = width > MOST_WIDTH || height > MOST_SIDE || pag_extras_are_long(extras);
     return is_large ? PAGELLA_TOO_LARGE : PAGELLA_OK;
 }
 

@@ -40,6 +40,24 @@ static void write_calls(void) {
     CHECK(file == before && size == 7U);
 }
 
+static bool never_read(void *context, uint32_t first_row, uint32_t rows, uint8_t *to, size_t stride) {
+    (void)context, (void)first_row, (void)rows, (void)to, (void)stride;
+    CHECK(false);
+    return false;
+}
+
+static bool never_write(void *context, const uint8_t *data, size_t size) {
+    (void)context, (void)data, (void)size;
+    CHECK(false);
+    return false;
+}
+
+/* A row of noise that needs a longer chunk than there can be. */
+static void write_too_wide(void) {
+    const pagella_rows rows = {.read = never_read, .width = 0x7FFFFFFF / 8, .height = 1, .layout = PAGELLA_RGBA16};
+    CHECK(pagella_write_rows(&rows, NULL, &(pagella_sink){never_write, NULL}) == PAGELLA_TOO_LARGE);
+}
+
 static void read_calls(void) {
     const pagella_picture picture = {
         .pixels = pixels, .stride = (size_t)WIDTH * 4U, .width = WIDTH, .height = HEIGHT, .layout = PAGELLA_RGBA};
@@ -75,6 +93,7 @@ int main(void) {
         pixels[i] = (uint8_t)((i % 7U != 0U) ? i / 40U : i * i / 9U);
     }
     write_calls();
+    write_too_wide();
     read_calls();
     puts("calls answer as they should");
     return 0;
