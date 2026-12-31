@@ -21,7 +21,7 @@ static inline uint8_t paeth(uint8_t left, uint8_t up, uint8_t corner) {
     return (to_left <= to_up && to_left <= to_corner) ? left : (to_up <= to_corner) ? up : corner;
 }
 
-void pag_unfilter(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step) {
+static void unfilter_plainly(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step) {
     const size_t first = (size < step) ? size : step; /* bytes with nothing to the left */
     switch (filter) {
     case PAG_SUB:
@@ -54,6 +54,54 @@ void pag_unfilter(pag_filter filter, uint8_t *row, const uint8_t *above, size_t 
     case PAG_FILTERS:
         break;
     }
+}
+
+#if PAG_X86
+/* The last three filters for pixels of 3 to 8 bytes, up to where 8 bytes would go too far. Returns how many bytes. */
+static PAG_AVX2 size_t unfilter_pixels(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size,
+                                       size_t step) {
+    __m128i left = _mm_setzero_si128();
+    __m128i corner = left;
+    size_t i = 0;
+    for (; i + 8U <= size; i += step) {
+        const __m128i coded = _mm_loadl_epi64((const __m128i *)(const void *)(row + i));
+        const __m128i up = _mm_cvtepu8_epi16(_mm_loadl_epi64((const __m128i *)(const void *)(above + i)));
+        __m128i guess = _mm_srli_epi16(_mm_add_epi16(left, up), 1);
+        if (filter == PAG_PAETH) {
+            const __m128i part = _mm_sub_epi16(_mm_add_epi16(corner, _mm_add_epi16(corner, corner)), up);
+            const __m128i bound = _mm_sub_epi16(part, left);
+            const __m128i low = _mm_min_epi16(left, up);
+            const __m128i high = _mm_max_epi16(left, up);
+            guess = _mm_blendv_epi8(low, corner, _mm_cmpgt_epi16(high, bound));
+            guess = _mm_blendv_epi8(high, guess, _mm_cmpgt_epi16(bound, low));
+        }
+        left = _mm_add_epi8(_mm_cvtepu8_epi16(coded), guess);
+        corner = up;
+        /* Of the bytes behind the pixel, those that stood there are written back. */
+        const uint64_t made = (uint64_t)_mm_cvtsi128_si64(_mm_packus_epi16(left, left));
+        const uint64_t keep = (step == 8U) ? 0U : UINT64_MAX << (8U * step);
+        const uint64_t was = (uint64_t)_mm_cvtsi128_si64(coded);
+        const uint64_t both = (made & ~keep) | (was & keep);
+        memcpy(row + i, &both, 8);
+    }
+    return i;
+}
+#endif
+
+void pag_unfilter(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step) {
+#if PAG_X86
+    if ((filter == PAG_AVERAGE || filter == PAG_PAETH) && step >= 3U && pag_cpu_has_avx2()) {
+        const size_t done = unfilter_pixels(filter, row, above, size, step);
+        for (size_t i = done; i < size; ++i) {
+            const uint8_t left = (i >= step) ? row[i - step] : 0U;
+            const uint8_t corner = (i >= step) ? above[i - step] : 0U;
+            const uint32_t half = ((uint32_t)left + above[i]) >> 1U;
+            row[i] = (uint8_t)(row[i] + (filter == PAG_AVERAGE ? half : paeth(left, above[i], corner)));
+        }
+        return;
+    }
+#endif
+    unfilter_plainly(filter, row, above, size, step);
 }
 
 uint64_t pag_unfilter_room(uint32_t width) {
