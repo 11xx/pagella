@@ -86,8 +86,20 @@ static void go_on_behind_the_rows(void) {
     free(f.at);
 }
 
+/* A row has 2^32 + 20 bytes in the memory of the player, which are 20 for a careless machine of 32 bits. */
+static void play_wide(void) {
+    file f = begin((1U << 30U) + 5U, 1, 8, PAG_GREY);
+    add(&f, "acTL", (const uint8_t[8]){[3] = 1}, 8);
+    add(&f, "IDAT", NULL, 0);
+    pagella_player *player = NULL;
+    const pagella_options options = {.memory = 1U << 20U};
+    CHECK(pagella_player_open(f.at, f.size, &options, PAGELLA_GREY, &player) == PAGELLA_TOO_LARGE);
+    free(f.at);
+}
+
 int main(void) {
     go_on_behind_the_rows();
+    play_wide();
     printf("files made by hand: all as they should be\n");
     return 0;
 }

@@ -64,17 +64,17 @@ pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagel
     p->canvas_layout = (p->head.bits == 16U) ? PAGELLA_RGBA16 : PAGELLA_RGBA;
     p->canvas_shape = pag_shape_of(p->canvas_layout);
     p->pixel = pag_shape_bytes(&p->canvas_shape);
-    p->canvas_row = (size_t)p->head.width * p->pixel;
+    const uint64_t row = (uint64_t)p->head.width * p->pixel;
     if (status == PAGELLA_OK && !pag_layout_holds(&p->shape, &p->head)) {
         status = PAGELLA_UNSUPPORTED;
     }
-    const uint64_t canvas = (uint64_t)p->canvas_row * p->head.height;
-    /* One is the picture, one what comes back later, and one a frame that is blended. */
-    if (status == PAGELLA_OK && canvas > pag_memory_limit(&p->head, options) / 3U) {
+    /* One canvas is the picture, one what comes back later, and one a frame that is blended. */
+    if (status == PAGELLA_OK && p->head.height > pag_memory_limit(&p->head, options) / 3U / row) {
         status = PAGELLA_TOO_LARGE;
     }
     if (status == PAGELLA_OK) {
-        p->canvas = calloc((size_t)canvas, 1);
+        p->canvas_row = (size_t)row;
+        p->canvas = calloc(p->head.height, p->canvas_row);
         status = (p->canvas != NULL) ? PAGELLA_OK : PAGELLA_NO_MEMORY;
     }
     if (status != PAGELLA_OK) {
