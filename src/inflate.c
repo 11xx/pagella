@@ -2,27 +2,34 @@
 
 #include <string.h>
 
+#include "copy_back.h"
 #include "cpu.h"
 #include "little.h"
 
 /*
- * An entry holds the bits to drop at the bottom. Above them stands how many literals it gives, up to three, and these
- * fill the upper bytes. Without literals it is a length or a distance: the bits to drop count those that follow the
- * code, bits 8 to 12 are the code alone, and the upper half is the least value. SPECIAL marks what remains.
+ * An entry holds the bits to drop at the bottom, and above them how many literals it gives. These fill the upper bytes.
+ * Without literals it is a length or a distance: the bits to drop count those that follow the code, CODE_SHIFT has the
+ * code alone, and the upper half is the least value. SPECIAL marks what remains.
  */
 enum {
-    DROP = 31,
-    COUNT_SHIFT = 5,
+    DROP = 63,
+    COUNT_SHIFT = 6,
+    ONE_LITERAL = 1 << COUNT_SHIFT,
     LITERALS = 3 << COUNT_SHIFT,
-    SPECIAL = 1 << 7,
-    DEEPER = 1
-        << 8, /* with SPECIAL: a table for the bits behind, as many as bits 10 to 13 say, from the upper half on */
-    END = 1 << 9, /* with SPECIAL: the block is over; with neither, no code begins so */
+    CODE_SHIFT = 8,
+    END = 1 << 13, /* with SPECIAL: the block is over */
+    SPECIAL = 1 << 14,
+    DEEPER = 1 << 15, /* with SPECIAL: a table from the upper half on, for as many bits as CODE_SHIFT says */
     MOST_BITS = 15,
     LITERAL_SYMBOLS = 288,
     DISTANCE_SYMBOLS = 32,
     LENGTH_SYMBOLS = 19,
     END_SYMBOL = 256,
+    SMALL_INPUT = 2048, /* bytes, for which the smallest table does */
+    LARGE_INPUT = 8192, /* for which a table may grow */
+#ifndef JOINED_SHARE
+    JOINED_SHARE = 2,
+#endif
 };
 
 static const uint16_t length_base[29] = {3,  4,  5,  6,  7,  8,  9,  10, 11,  13,  15,  17,  19,  23, 27,
@@ -33,42 +40,32 @@ static const uint16_t distance_base[30] = {1,    2,    3,    4,    5,    7,    9
                                            33,   49,   65,   97,   129,  193,  257,  385,   513,   769,
                                            1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
 
-static uint32_t literal_entry(uint32_t symbol, uint32_t bits) {
+typedef enum alphabet {
+    LITERALS_AND_LENGTHS,
+    DISTANCES,
+    CODE_LENGTHS,
+} alphabet;
+
+static inline __attribute__((always_inline)) uint32_t entry_of(alphabet of, uint32_t symbol, uint32_t bits) {
+    if (of == CODE_LENGTHS) {
+        return bits | symbol << 16U;
+    }
+    if (of == DISTANCES) {
+        const uint32_t more = (symbol < 4U) ? 0U : (symbol >> 1U) - 1U;
+        return (symbol > 29U) ? SPECIAL : (bits + more) | bits << CODE_SHIFT | (uint32_t)distance_base[symbol] << 16U;
+    }
     if (symbol < END_SYMBOL) {
-        return bits | 1U << COUNT_SHIFT | symbol << 8U;
+        return bits | ONE_LITERAL | symbol << 8U;
     }
-    if (symbol == END_SYMBOL) {
-        return bits | SPECIAL | END;
-    }
-    if (symbol > 285U) {
-        return bits | SPECIAL;
+    if (symbol == END_SYMBOL || symbol > 285U) {
+        return bits | SPECIAL | (symbol == END_SYMBOL ? END : 0);
     }
     const uint32_t i = symbol - END_SYMBOL - 1U;
-    return (bits + length_more[i]) | bits << 8U | (uint32_t)length_base[i] << 16U;
+    return (bits + length_more[i]) | bits << CODE_SHIFT | (uint32_t)length_base[i] << 16U;
 }
-
-static uint32_t distance_entry(uint32_t symbol, uint32_t bits) {
-    if (symbol > 29U) {
-        return bits | SPECIAL;
-    }
-    const uint32_t more = (symbol < 4U) ? 0U : (symbol >> 1U) - 1U;
-    return (bits + more) | bits << 8U | (uint32_t)distance_base[symbol] << 16U;
-}
-
-static uint32_t length_entry(uint32_t symbol, uint32_t bits) {
-    return bits | symbol << 8U;
-}
-
-typedef uint32_t (*make_entry)(uint32_t symbol, uint32_t bits);
-
-typedef struct table_shape {
-    uint32_t root; /* bits */
-    uint32_t room;
-    bool may_be_short; /* one code of one bit will do, or none */
-} table_shape;
 
 /* The next code of so many bits, whose first bit is the lowest. */
-static uint32_t next_code(uint32_t code, uint32_t bits) {
+static inline uint32_t next_code(uint32_t code, uint32_t bits) {
     uint32_t bit = 1U << (bits - 1U);
     while ((code & bit) != 0U) {
         code ^= bit;
@@ -77,122 +74,172 @@ static uint32_t next_code(uint32_t code, uint32_t bits) {
     return code | bit;
 }
 
-/* False when the lengths make no code. */
-static bool build(uint32_t *table, const uint8_t *lengths, uint32_t symbols, table_shape shape, make_entry make) {
-    uint32_t count[MOST_BITS + 1] = {0};
-    for (uint32_t s = 0; s < symbols; ++s) {
-        count[lengths[s]] += 1U;
+/* The symbols that have a code, by its length and then by number, so that literals come first within a length. */
+typedef struct code_list {
+    uint32_t used;
+    uint32_t count[MOST_BITS + 1]; /* of each length */
+    uint32_t literals[MOST_BITS + 1]; /* those among them below END_SYMBOL */
+    uint32_t begin[MOST_BITS + 1];
+    uint16_t symbol[LITERAL_SYMBOLS];
+    uint16_t code[LITERAL_SYMBOLS]; /* as far as the first table goes */
+} code_list;
+
+/* False when the lengths make no code. One code of one bit will do where few may be used, or none. */
+static inline __attribute__((always_inline)) bool list_codes(code_list *c, const uint8_t *lengths, uint32_t symbols,
+                                                             bool may_be_few) {
+    memset(c->count, 0, sizeof c->count);
+    const uint32_t literals = (symbols < END_SYMBOL) ? symbols : END_SYMBOL;
+    for (uint32_t s = 0; s < literals; ++s) {
+        c->count[lengths[s]] += 1U;
     }
-    const uint32_t used = symbols - count[0];
-    count[0] = 0;
+    memcpy(c->literals, c->count, sizeof c->literals);
+    for (uint32_t s = literals; s < symbols; ++s) {
+        c->count[lengths[s]] += 1U;
+    }
+    c->used = symbols - c->count[0];
+    c->count[0] = 0;
     uint32_t space = 0;
-    uint32_t place[MOST_BITS + 2] = {0};
-    for (uint32_t bits = 1; bits <= MOST_BITS; ++bits) {
-        space += count[bits] << (MOST_BITS - bits);
-        place[bits + 1U] = place[bits] + count[bits];
+    uint32_t place[MOST_BITS + 1];
+    uint32_t at = 0;
+    for (uint32_t bits = 0; bits <= MOST_BITS; ++bits) {
+        space += c->count[bits] << (MOST_BITS - bits);
+        c->begin[bits] = at;
+        place[bits] = at;
+        at += c->count[bits];
     }
-    const uint32_t full = 1U << MOST_BITS;
-    const bool is_short = shape.may_be_short && (used == 0U || (used == 1U && count[1] == 1U));
-    if (space != full && !is_short) {
+    const bool is_few = may_be_few && (c->used == 0U || (c->used == 1U && c->count[1] == 1U));
+    if (space != 1U << MOST_BITS && !is_few) {
         return false;
     }
-    uint16_t sorted[LITERAL_SYMBOLS];
     for (uint32_t s = 0; s < symbols; ++s) {
         if (lengths[s] != 0U) {
-            sorted[place[lengths[s]]++] = (uint16_t)s;
+            c->symbol[place[lengths[s]]++] = (uint16_t)s;
         }
     }
-    const uint32_t size = 1U << shape.root;
-    if (is_short) {
-        for (uint32_t i = 0; i < size; ++i) {
-            table[i] = SPECIAL;
-        }
-    }
-    uint32_t code = 0;
-    uint32_t n = 0;
-    uint32_t end = size; /* of what is used */
-    uint32_t begun = UINT32_MAX; /* the root entry whose table is being filled */
+    return true;
+}
+
+/* Codes of more than root bits get tables of their own, behind the first one. */
+static inline __attribute__((always_inline)) bool build_deeper(uint32_t *table, const code_list *c, alphabet of,
+                                                               uint32_t root, uint32_t room, uint32_t code) {
+    const uint32_t size = 1U << root;
+    uint32_t end = size;
+    uint32_t begun = UINT32_MAX; /* the entry whose table is being filled */
     uint32_t first = 0;
     uint32_t deeper = 0;
-    for (uint32_t bits = 1; bits <= MOST_BITS; ++bits) {
-        for (uint32_t left = count[bits]; left > 0U; --left, ++n) {
-            if (bits <= shape.root) {
-                const uint32_t entry = make(sorted[n], bits);
-                for (uint32_t i = code; i < size; i += 1U << bits) {
-                    table[i] = entry;
+    for (uint32_t bits = root + 1U; bits <= MOST_BITS; ++bits) {
+        const uint16_t *symbol = c->symbol + c->begin[bits];
+        for (uint32_t left = c->count[bits]; left > 0U; --left) {
+            const uint32_t start = code & (size - 1U);
+            if (start != begun) {
+                begun = start;
+                first = end;
+                deeper = bits - root;
+                /* As many bits as the codes that begin so need, which are the next ones. */
+                uint32_t space = 1U << deeper;
+                uint32_t there = left;
+                while (there < space && deeper + root < MOST_BITS) {
+                    space = (space - there) << 1U;
+                    deeper += 1U;
+                    there = c->count[deeper + root];
                 }
-            } else {
-                const uint32_t start = code & (size - 1U);
-                if (start != begun) {
-                    begun = start;
-                    first = end;
-                    deeper = bits - shape.root;
-                    /* As many bits as the codes that begin so need, which are the next ones. */
-                    uint32_t room = 1U << deeper;
-                    uint32_t there = left;
-                    while (there < room && deeper + shape.root < MOST_BITS) {
-                        room = (room - there) << 1U;
-                        deeper += 1U;
-                        there = count[deeper + shape.root];
-                    }
-                    end += 1U << deeper;
-                    if (end > shape.room) {
-                        return false;
-                    }
-                    table[start] = shape.root | SPECIAL | DEEPER | deeper << 10U | first << 16U;
+                end += 1U << deeper;
+                if (end > room) {
+                    return false;
                 }
-                const uint32_t entry = make(sorted[n], bits - shape.root);
-                for (uint32_t i = code >> shape.root; i < 1U << deeper; i += 1U << (bits - shape.root)) {
-                    table[first + i] = entry;
-                }
+                table[start] = root | SPECIAL | DEEPER | deeper << CODE_SHIFT | first << 16U;
             }
-            if (n + 1U < used) {
-                code = next_code(code, bits);
+            const uint32_t entry = entry_of(of, *symbol++, bits - root);
+            for (uint32_t i = code >> root; i < 1U << deeper; i += 1U << (bits - root)) {
+                table[first + i] = entry;
             }
+            code = next_code(code, bits);
         }
     }
     return true;
 }
 
-/* Lets entries give two or three literals where their codes are short enough. */
-static void join_literals(uint32_t *table) {
-    const uint32_t size = 1U << PAG_LITERAL_BITS;
-    /* From the top down: what follows a code is found at a smaller index, which must not be joined yet. */
-    for (uint32_t i = size; i-- > 0U;) {
-        uint32_t e = table[i];
-        uint32_t bits = e & DROP;
-        if ((e & LITERALS) == 0U || bits >= PAG_LITERAL_BITS) {
-            continue;
+/* Entries for two and three literals whose codes have exactly so many bits together. */
+static void join_literals(uint32_t *table, const code_list *c, uint32_t bits) {
+    for (uint32_t a = 1; a < bits; ++a) {
+        for (uint32_t b = 1; c->literals[a] != 0U && a + b <= bits; ++b) {
+            const uint32_t left = bits - a - b;
+            const uint32_t third = c->begin[left];
+            const uint32_t thirds = (left != 0U) ? c->literals[left] : 0U;
+            if (c->literals[b] == 0U || (left != 0U && thirds == 0U)) {
+                continue;
+            }
+            for (uint32_t i = c->begin[a]; i < c->begin[a] + c->literals[a]; ++i) {
+                const uint32_t one = bits | (left == 0U ? 2U : 3U) << COUNT_SHIFT | (uint32_t)c->symbol[i] << 8U;
+                for (uint32_t j = c->begin[b]; j < c->begin[b] + c->literals[b]; ++j) {
+                    const uint32_t at = c->code[i] | (uint32_t)c->code[j] << a;
+                    const uint32_t two = one | (uint32_t)c->symbol[j] << 16U;
+                    if (left == 0U) {
+                        table[at] = two;
+                    }
+                    for (uint32_t k = third; k < third + thirds; ++k) {
+                        table[at | (uint32_t)c->code[k] << (a + b)] = two | (uint32_t)c->symbol[k] << 24U;
+                    }
+                }
+            }
         }
-        const uint32_t second = table[i >> bits];
-        const uint32_t second_bits = second & DROP;
-        if ((second & LITERALS) == 0U || bits + second_bits > PAG_LITERAL_BITS) {
-            continue;
-        }
-        e = (e & 0xFF00U) | (second & 0xFF00U) << 8U;
-        bits += second_bits;
-        uint32_t count = 2;
-        const uint32_t third = table[i >> bits];
-        if (bits < PAG_LITERAL_BITS && (third & LITERALS) != 0U && bits + (third & DROP) <= PAG_LITERAL_BITS) {
-            e |= (third & 0xFF00U) << 16U;
-            bits += third & DROP;
-            count = 3;
-        }
-        table[i] = e | bits | count << COUNT_SHIFT;
     }
 }
 
-static const table_shape literal_shape = {.root = PAG_LITERAL_BITS, .room = PAG_LITERAL_ENTRIES};
-static const table_shape distance_shape = {
-    .root = PAG_DISTANCE_BITS, .room = PAG_DISTANCE_ENTRIES, .may_be_short = true};
+/* How many entries join_literals makes, which is their share of a table of so many bits. */
+static uint32_t count_joined(const code_list *c, uint32_t bits) {
+    uint32_t pairs[PAG_LITERAL_BITS + 1] = {0};
+    uint32_t sum = 0;
+    for (uint32_t a = 1; a < bits; ++a) {
+        for (uint32_t b = 1; b <= bits - a; ++b) {
+            pairs[a + b] += c->literals[a] * c->literals[b];
+        }
+    }
+    for (uint32_t a = 1; a < bits; ++a) {
+        sum += pairs[a] * c->literals[bits - a];
+    }
+    return sum + pairs[bits];
+}
+
+/* A larger table takes longer to make and more of the cache. It pays when many more literals come in twos and threes. */
+static uint32_t literal_root(const code_list *c, size_t input) {
+    uint32_t root = (input < SMALL_INPUT) ? PAG_LEAST_LITERAL_BITS : PAG_LEAST_LITERAL_BITS + 1;
+    while (input >= LARGE_INPUT && root < PAG_LITERAL_BITS &&
+           count_joined(c, root + 1U) >= 1U << (root - JOINED_SHARE)) {
+        root += 1U;
+    }
+    return root;
+}
+
+/* Makes the table for one bit, then doubles it for each further one, since a longer index only repeats what is there. */
+static inline __attribute__((always_inline)) bool build(uint32_t *table, code_list *c, alphabet of, uint32_t root,
+                                                        uint32_t room) {
+    table[0] = SPECIAL;
+    uint32_t code = 0;
+    uint32_t n = 0;
+    for (uint32_t bits = 1; bits <= root; ++bits) {
+        memcpy(table + (1U << (bits - 1U)), table, sizeof *table << (bits - 1U));
+        for (const uint32_t end = n + c->count[bits]; n < end; ++n) {
+            table[code] = entry_of(of, c->symbol[n], bits);
+            c->code[n] = (uint16_t)code;
+            code = (n + 1U < c->used) ? next_code(code, bits) : code;
+        }
+        if (of == LITERALS_AND_LENGTHS) {
+            join_literals(table, c, bits);
+        }
+    }
+    return n == c->used || build_deeper(table, c, of, root, room, code);
+}
 
 static bool use_codes(pag_inflate *z, const uint8_t *lengths, uint32_t literals, uint32_t distances) {
-    if (lengths[END_SYMBOL] == 0U || !build(z->literals, lengths, literals, literal_shape, literal_entry) ||
-        !build(z->distances, lengths + literals, distances, distance_shape, distance_entry)) {
+    code_list c;
+    if (lengths[END_SYMBOL] == 0U || !list_codes(&c, lengths, literals, false)) {
         return false;
     }
-    join_literals(z->literals);
-    return true;
+    z->root = literal_root(&c, (size_t)(z->in.end - z->in.next));
+    return build(z->literals, &c, LITERALS_AND_LENGTHS, z->root, PAG_LITERAL_ENTRIES) &&
+           list_codes(&c, lengths + literals, distances, true) &&
+           build(z->distances, &c, DISTANCES, PAG_DISTANCE_BITS, PAG_DISTANCE_ENTRIES);
 }
 
 static bool use_fixed_codes(pag_inflate *z) {
@@ -218,8 +265,8 @@ static bool read_codes(pag_inflate *z) {
         short_lengths[order[i]] = (uint8_t)pag_in_take(in, 3);
     }
     uint32_t table[1 << 7];
-    const table_shape shape = {.root = 7, .room = 1 << 7};
-    if (!build(table, short_lengths, LENGTH_SYMBOLS, shape, length_entry)) {
+    code_list c;
+    if (!list_codes(&c, short_lengths, LENGTH_SYMBOLS, false) || !build(table, &c, CODE_LENGTHS, 7, 1 << 7)) {
         return false;
     }
     uint8_t lengths[LITERAL_SYMBOLS + DISTANCE_SYMBOLS];
@@ -228,7 +275,7 @@ static bool read_codes(pag_inflate *z) {
         pag_in_refill(in);
         const uint32_t e = table[in->held & 127U];
         pag_in_drop(in, e & DROP);
-        const uint32_t symbol = e >> 8U;
+        const uint32_t symbol = e >> 16U;
         if (symbol < 16U) {
             lengths[i++] = (uint8_t)symbol;
             continue;
@@ -300,111 +347,168 @@ static bool copy_stored(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) 
     return true;
 }
 
-/* Writes up to 31 bytes more than it should. */
-static inline void copy_back(uint8_t *to, size_t distance, size_t length) {
-    const uint8_t *stop = to + length;
-    const uint8_t *from = to - distance;
-    while (distance < 32U) { /* what repeats grows until a whole step fits */
-        for (size_t i = 0; i < distance; i += 8U) {
-            memcpy(to + i, from + i, 8);
-        }
-        to += distance;
-        distance *= 2U;
-        if (to >= stop) {
-            return;
-        }
-    }
-    do {
-        memcpy(to, from, 32);
-        to += 32;
-        from += 32;
-    } while (to < stop);
+/* Writes the literals of an entry, and bytes that do not count, up to four together. */
+static inline __attribute__((always_inline)) void put_literals(uint8_t *to, uint32_t e) {
+    const uint32_t some = pag_little32(e >> 8U);
+    memcpy(to, &some, 4);
 }
 
-static inline __attribute__((always_inline)) bool read_coded(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    pag_in in = z->in;
+/* What a length or a distance adds up to with the bits behind its code. */
+static inline __attribute__((always_inline)) uint32_t value_of(uint32_t e, uint64_t held) {
+    return (e >> 16U) + (uint32_t)((held & ((UINT64_C(1) << (e & DROP)) - 1U)) >> (e >> CODE_SHIFT & DROP));
+}
+
+/* Where an entry of the first table leads. */
+static inline __attribute__((always_inline)) uint32_t deeper_entry(const uint32_t *table, uint32_t e, uint64_t held) {
+    return table[(e >> 16U) + (uint32_t)(held & ((1U << (e >> CODE_SHIFT & 15U)) - 1U))];
+}
+
+/* One symbol, or a few literals, at a time. It ends with the block, with the input, or a symbol behind the limit. */
+static bool read_carefully(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+    pag_in *in = &z->in;
     size_t pos = *at;
-    bool is_fine = true;
-    const uint64_t mask = (1U << PAG_LITERAL_BITS) - 1U;
-    while (pos < limit) {
-        pag_in_refill(&in);
-        uint32_t e = z->literals[in.held & mask];
+    while (pos < limit && !pag_in_is_over(in)) {
+        pag_in_refill(in);
+        uint32_t e = z->literals[in->held & ((1U << z->root) - 1U)];
+        if ((e & LITERALS) == 0U && (e & DEEPER) != 0U) {
+            pag_in_drop(in, e & DROP);
+            e = deeper_entry(z->literals, e, in->held);
+        }
+        const uint64_t held = in->held;
+        pag_in_drop(in, e & DROP);
         if ((e & LITERALS) != 0U) {
-            uint32_t some = pag_little32(e >> 8U);
-            memcpy(out + pos, &some, 4);
+            put_literals(out + pos, e);
             pos += e >> COUNT_SHIFT & 3U;
-            pag_in_drop(&in, e & DROP);
-            e = z->literals[in.held & mask];
+            continue;
+        }
+        if ((e & SPECIAL) != 0U) {
+            z->block = PAG_NO_BLOCK;
+            *at = pos;
+            return (e & END) != 0U && !pag_in_is_over(in);
+        }
+        const uint32_t length = value_of(e, held);
+        pag_in_refill(in);
+        e = z->distances[in->held & ((1U << PAG_DISTANCE_BITS) - 1U)];
+        if ((e & DEEPER) != 0U) {
+            pag_in_drop(in, e & DROP);
+            e = deeper_entry(z->distances, e, in->held);
+        }
+        const uint32_t distance = value_of(e, in->held);
+        pag_in_drop(in, e & DROP);
+        if ((e & SPECIAL) != 0U || distance > pos) {
+            return false;
+        }
+        pag_copy_back_plain(out + pos, distance, length);
+        pos += length;
+    }
+    *at = pos;
+    return !pag_in_is_over(in);
+}
+
+/* Bytes that a turn of read_quickly may take from the input, with those that it only looks at. */
+enum { TURN = 24 };
+
+/*
+ * The same while there is enough input for whole turns. A turn begins with an entry that was looked up before the
+ * refill, because the bits that it needs were there already. This way no lookup waits for a refill.
+ */
+static inline __attribute__((always_inline)) bool read_quickly(pag_inflate *z, uint8_t *out, size_t *at, size_t limit,
+                                                               void (*copy)(uint8_t *, size_t, size_t)) {
+    if (z->in.end - z->in.next < TURN) {
+        return true;
+    }
+    const uint32_t *literals = z->literals;
+    const uint32_t *distances = z->distances;
+    const uint64_t mask = (1U << z->root) - 1U;
+    const uint8_t *stop = z->in.end - TURN;
+    size_t pos = *at;
+    pag_in in = z->in;
+    pag_in_refill_quickly(&in);
+    uint32_t e = literals[in.held & mask];
+#define TAKE_LITERALS()                                                                                                \
+    do {                                                                                                               \
+        put_literals(out + pos, e);                                                                                    \
+        pos += e >> COUNT_SHIFT & 3U;                                                                                  \
+        pag_in_drop(&in, e & DROP);                                                                                    \
+        e = literals[in.held & mask];                                                                                  \
+    } while (0)
+    do {
+        if ((e & LITERALS) != 0U) {
+            TAKE_LITERALS();
             if ((e & LITERALS) != 0U) {
-                some = pag_little32(e >> 8U);
-                memcpy(out + pos, &some, 4);
-                pos += e >> COUNT_SHIFT & 3U;
-                pag_in_drop(&in, e & DROP);
-                e = z->literals[in.held & mask];
+                TAKE_LITERALS();
                 if ((e & LITERALS) != 0U) {
-                    some = pag_little32(e >> 8U);
-                    memcpy(out + pos, &some, 4);
-                    pos += e >> COUNT_SHIFT & 3U;
-                    pag_in_drop(&in, e & DROP);
+                    TAKE_LITERALS();
+                    pag_in_refill_quickly(&in);
                     continue;
                 }
             }
-            pag_in_refill(&in);
         }
         if (__builtin_expect((e & SPECIAL) != 0U, 0)) {
             if ((e & DEEPER) != 0U) {
-                pag_in_drop(&in, PAG_LITERAL_BITS);
-                e = z->literals[(e >> 16U) + (uint32_t)(in.held & ((1U << (e >> 10U & 15U)) - 1U))];
+                pag_in_drop(&in, e & DROP);
+                e = deeper_entry(literals, e, in.held);
             }
             if ((e & LITERALS) != 0U) {
-                out[pos++] = (uint8_t)(e >> 8U);
-                pag_in_drop(&in, e & DROP);
+                TAKE_LITERALS();
+                pag_in_refill_quickly(&in);
                 continue;
             }
             if ((e & SPECIAL) != 0U) {
                 pag_in_drop(&in, e & DROP);
-                is_fine = (e & END) != 0U;
+                z->in = in;
                 z->block = PAG_NO_BLOCK;
-                break;
+                *at = pos;
+                return (e & END) != 0U;
             }
         }
-        const uint32_t length =
-            (e >> 16U) + ((uint32_t)(in.held & ((UINT64_C(1) << (e & DROP)) - 1U)) >> (e >> 8U & DROP));
+        const uint32_t length = value_of(e, in.held);
         pag_in_drop(&in, e & DROP);
-        e = z->distances[in.held & ((1U << PAG_DISTANCE_BITS) - 1U)];
+        e = distances[in.held & ((1U << PAG_DISTANCE_BITS) - 1U)];
+        pag_in_refill_quickly(&in);
         if (__builtin_expect((e & SPECIAL) != 0U, 0)) {
-            if ((e & DEEPER) != 0U) {
-                pag_in_drop(&in, PAG_DISTANCE_BITS);
-                e = z->distances[(e >> 16U) + (uint32_t)(in.held & ((1U << (e >> 10U & 15U)) - 1U))];
+            if ((e & DEEPER) == 0U) {
+                return false;
             }
+            pag_in_drop(&in, e & DROP);
+            e = deeper_entry(distances, e, in.held);
             if ((e & SPECIAL) != 0U) {
-                is_fine = false;
-                break;
+                return false;
             }
         }
-        const uint32_t distance =
-            (e >> 16U) + ((uint32_t)(in.held & ((UINT64_C(1) << (e & DROP)) - 1U)) >> (e >> 8U & DROP));
+        const uint32_t distance = value_of(e, in.held);
         pag_in_drop(&in, e & DROP);
+        e = literals[in.held & mask];
+        pag_in_refill_quickly(&in);
         if (distance > pos) {
-            is_fine = false;
-            break;
+            return false;
         }
-        copy_back(out + pos, distance, length);
+        copy(out + pos, distance, length);
         pos += length;
-    }
+    } while (pos < limit && in.next <= stop);
+#undef TAKE_LITERALS
     z->in = in;
     *at = pos;
-    return is_fine && !pag_in_is_over(&in);
+    return true;
 }
 
 #if PAG_X86
-static PAG_AVX2 bool read_coded_avx2(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    return read_coded(z, out, at, limit);
+static PAG_AVX2 bool read_quickly_avx2(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+    return read_quickly(z, out, at, limit, pag_copy_back_avx2);
 }
 #endif
 
-static bool read_coded_plain(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
-    return read_coded(z, out, at, limit);
+static bool read_coded(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
+    bool is_fine;
+#if PAG_X86
+    if (pag_cpu_has_avx2()) {
+        is_fine = read_quickly_avx2(z, out, at, limit);
+    } else
+#endif
+    {
+        is_fine = read_quickly(z, out, at, limit, pag_copy_back_plain);
+    }
+    return is_fine && (z->block != PAG_CODED || read_carefully(z, out, at, limit));
 }
 
 static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
@@ -414,12 +518,7 @@ static bool go_on(pag_inflate *z, uint8_t *out, size_t *at, size_t limit) {
     case PAG_STORED:
         return copy_stored(z, out, at, limit);
     case PAG_CODED:
-#if PAG_X86
-        if (pag_cpu_has_avx2()) {
-            return read_coded_avx2(z, out, at, limit);
-        }
-#endif
-        return read_coded_plain(z, out, at, limit);
+        return read_coded(z, out, at, limit);
     case PAG_ENDED:
         break;
     }

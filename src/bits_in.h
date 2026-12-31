@@ -28,17 +28,22 @@ static inline void pag_in_refill_slowly(pag_in *in) {
     }
 }
 
-/* At least 56 bits are held afterwards. */
+/* At least 56 bits are held afterwards. There have to be 8 bytes before the end. */
+static inline void pag_in_refill_quickly(pag_in *in) {
+    uint64_t word;
+    memcpy(&word, in->next, 8);
+    in->held |= pag_little64(word) << in->count;
+    in->next += (63U - in->count) >> 3U;
+    in->count |= 56U;
+}
+
+/* The same anywhere. */
 static inline void pag_in_refill(pag_in *in) {
     if (in->end - in->next >= 8) {
-        uint64_t word;
-        memcpy(&word, in->next, 8);
-        in->held |= pag_little64(word) << in->count;
-        in->next += (63U - in->count) >> 3U;
-        in->count |= 56U;
-        return;
+        pag_in_refill_quickly(in);
+    } else {
+        pag_in_refill_slowly(in);
     }
-    pag_in_refill_slowly(in);
 }
 
 static inline void pag_in_drop(pag_in *in, uint32_t count) {

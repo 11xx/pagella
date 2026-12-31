@@ -10,10 +10,11 @@
 enum {
     PAG_MOST_LENGTH = 258,
     PAG_WINDOW = 32768, /* how far back a copy may reach */
-    PAG_BEHIND = PAG_MOST_LENGTH + 64, /* bytes behind a limit that may be written */
-    PAG_LITERAL_BITS = 11,
+    PAG_BEHIND = PAG_MOST_LENGTH + 80, /* bytes behind a limit that may be written */
+    PAG_LEAST_LITERAL_BITS = 9,
+    PAG_LITERAL_BITS = 12,
     PAG_DISTANCE_BITS = 9,
-    PAG_LITERAL_ENTRIES = (1 << PAG_LITERAL_BITS) + 512,
+    PAG_LITERAL_ENTRIES = (1 << PAG_LITERAL_BITS) + 640,
     PAG_DISTANCE_ENTRIES = (1 << PAG_DISTANCE_BITS) + 256,
 };
 
@@ -30,6 +31,7 @@ typedef struct pag_inflate {
     pag_block block;
     bool is_last;
     bool is_fixed; /* the tables are those of the format's own codes */
+    uint32_t root; /* bits that the first table of literals is looked up with */
     uint32_t stored; /* bytes that are left of a stored block */
     uint32_t literals[PAG_LITERAL_ENTRIES];
     uint32_t distances[PAG_DISTANCE_ENTRIES];
