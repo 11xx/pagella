@@ -76,7 +76,7 @@ check-strict:
 check-sanitized:
 	$(MAKE) --no-print-directory OUT=$(OUT)/sanitized WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)' test
 check-plain:
-	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DWT_PLAIN' test
+	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DPAG_PLAIN' test
 check-threads:
 	$(MAKE) --no-print-directory OUT=$(OUT)/thread WERROR=-Werror CFLAGS='-O1 -g -fsanitize=thread' \
 	    RANDOM_COUNT=300 DEEP_COUNT=200 ROWS_COUNT=12 MOVING_COUNT=40 $(OUT)/thread/random.txt $(OUT)/thread/deep.txt \
