@@ -27,6 +27,16 @@ The name says that the chunk is private, that readers may skip it, and that prog
 - Pixels go straight from that into the caller's layout. All other steps stay within the cache of a processor core.
 - Checksums use the carry-less multiplication of the processor. They are always checked.
 
+## Colours and notes
+
+Profiles, numbers for colours, Exif and XMP pass through the library as they are. (`extras.c`)
+
+- They stand in front of the colours and pixels, so the first part of a file tells them. When reading, Exif and XMP may also stand behind the pixels.
+- An ICC profile for RGB may not stand in a file of grey, so grey pictures are written by index then.
+- If a chunk is there twice, the first one counts. Damaged ones, and those that break the rules, are as if they were not there. They never cost any pixels.
+- A profile begins with its size, and unpacking stops as soon as there is more. Text stops at the limit of memory.
+- When a file has several ways to say what its colours mean, all are given. The standard has an order: `cICP`, `iCCP`, `sRGB`, then `gAMA` and `cHRM`. `pagella_read_info` follows it.
+
 ## Checks
 
 `make -j8 check` builds the library four ways: plainly, with the address and undefined behaviour sanitizers, without vector code, and with the thread sanitizer. Each build
@@ -34,6 +44,7 @@ The name says that the chunk is private, that readers may skip it, and that prog
 - reads random files from libpng, of all kinds of colour, depth, filter and interlacing, and compares every pixel with libpng;
 - writes random pictures with one thread and with several, compares the files, and reads them with libpng and by itself;
 - reads files that were broken in many ways, most of them with checksums that were made right again;
+- sends profiles and notes through files to libpng and back, and the other way round;
 - lets each request for memory fail in turn.
 
 All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read in pieces are the same as in order.

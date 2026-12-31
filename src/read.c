@@ -13,7 +13,6 @@
 
 enum {
     WORK = 192 * 1024, /* bytes that are read before they become pixels, while they are still at hand */
-    ZLIB_HEAD = 2,
     PASSES = 7,
 };
 
@@ -107,10 +106,6 @@ static bool place_rows(const job *j, rows_room *room, const grid *g, const uint8
     return true;
 }
 
-static bool is_zlib_head(const uint8_t *p) {
-    return (p[0] & 15U) == 8U && p[0] >> 4U <= 7U && (p[1] & 0x20U) == 0U && ((uint32_t)p[0] << 8U | p[1]) % 31U == 0U;
-}
-
 static uint8_t *take(job *j, uint64_t size) {
     if (size > j->memory) {
         return NULL;
@@ -131,16 +126,6 @@ static bool pixels_at(const job *j, size_t at, uint32_t *length, bool *is_cut) {
     *is_cut = there < (uint64_t)whole + PAG_CHUNK_END;
     *length = (whole < there) ? whole : (uint32_t)there;
     return true;
-}
-
-/* Whether a stream has the checksum that the file says. */
-static bool is_whole(uint32_t adler, uint32_t said) {
-#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-    (void)adler, (void)said;
-    return true;
-#else
-    return adler == said;
-#endif
 }
 
 /* Puts the contents of all chunks with pixels in a row. *joined is what has to be freed, if anything. */
@@ -234,7 +219,7 @@ static bool flow_rows(job *j, flow *f, rows_room *room) {
     }
     uint32_t adler = 0;
     return pag_inflate_finish(&f->z, f->bytes, f->at) && pag_inflate_trailer(&f->z, &adler) &&
-           is_whole(f->adler, adler);
+           pag_is_whole(f->adler, adler);
 }
 
 static pagella_status read_in_order(job *j) {
@@ -255,9 +240,9 @@ static pagella_status read_in_order(job *j) {
         f->used = 0;
         f->adler = 1;
         rows_room r = rows_room_at(&j->head, rows);
-        const bool has_head = size >= ZLIB_HEAD;
-        f->z.in = (pag_in){.next = data + (has_head ? ZLIB_HEAD : 0U), .end = data + size};
-        const bool is_fine = has_head && is_zlib_head(data) && flow_rows(j, f, &r);
+        const bool has_head = size >= PAG_ZLIB_HEAD;
+        f->z.in = (pag_in){.next = data + (has_head ? PAG_ZLIB_HEAD : 0U), .end = data + size};
+        const bool is_fine = has_head && pag_is_zlib_head(data) && flow_rows(j, f, &r);
         status = is_fine ? PAGELLA_OK : j->is_cut ? PAGELLA_CUT_OFF : PAGELLA_DAMAGED;
     } else if (status == PAGELLA_OK) {
         status = PAGELLA_NO_MEMORY;
@@ -290,8 +275,8 @@ static bool read_piece(const pieces *p, uint8_t *memory, uint32_t index) {
     const bool is_last = index + 1U == p->count;
     const uint32_t y = index * h->piece_rows;
     const uint32_t rows = is_last ? h->height - y : h->piece_rows;
-    const uint32_t head = (index == 0U) ? ZLIB_HEAD : 0U;
-    if (length < head || !pag_is_sound(chunk, length) || (index == 0U && !is_zlib_head(chunk + PAG_CHUNK_HEAD))) {
+    const uint32_t head = (index == 0U) ? PAG_ZLIB_HEAD : 0U;
+    if (length < head || !pag_is_sound(chunk, length) || (index == 0U && !pag_is_zlib_head(chunk + PAG_CHUNK_HEAD))) {
         return false;
     }
     pag_inflate *z = (pag_inflate *)(void *)memory;
@@ -365,7 +350,7 @@ static bool read_in_pieces(job *j, uint32_t asked) {
             const uint64_t count = (h->height - first < h->piece_rows) ? h->height - first : h->piece_rows;
             adler = pag_adler_join(adler, p.adler[i], count * p.line);
         }
-        is_fine = is_fine && is_whole(adler, p.whole);
+        is_fine = is_fine && pag_is_whole(adler, p.whole);
     }
     free(p.memory);
     free(p.at);

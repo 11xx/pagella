@@ -42,10 +42,12 @@ FIRST ?= 0
 RANDOM_COUNT ?= 2500
 DAMAGE_COUNT ?= 2000
 KINDS_COUNT ?= 5000
-test: $(OUT)/kinds.txt $(OUT)/random.txt $(OUT)/damage.txt $(OUT)/no_memory.txt $(OUT)/calls.txt
+EXTRAS_COUNT ?= 1000
+test: $(OUT)/kinds.txt $(OUT)/random.txt $(OUT)/damage.txt $(OUT)/no_memory.txt $(OUT)/calls.txt $(OUT)/extras.txt
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
 $(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)
+$(OUT)/extras.txt: RUN = $(FIRST) $(EXTRAS_COUNT)
 $(OUT)/%.txt: $(OUT)/tests/% always
 	@$< $(RUN) > $@.part || { cat $@.part; exit 1; }
 	@mv $@.part $@

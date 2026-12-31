@@ -28,6 +28,9 @@ typedef struct pag_plan {
 /* Looks at all pixels as far as it takes to find the shortest kind that keeps them exact. */
 void pag_plan_make(pag_plan *plan, const pagella_picture *picture);
 
+/* Makes grey pictures indexed ones, whose colours are red, green and blue. */
+void pag_plan_avoid_grey(pag_plan *plan);
+
 /*
  * Turns rows into those of the file, each behind the byte of its filter. The first one is filtered as if nothing were
  * above it. room is for one row, or a byte

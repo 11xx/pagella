@@ -38,7 +38,34 @@ enum {
     HEIGHT = 700,
 };
 
+/* Until nothing fails any more: a profile and text that have to be compressed, or taken apart again. */
+static void run_out_of_extras(void) {
+    static const uint8_t pixels[4];
+    static uint8_t profile[9000];
+    memcpy(profile, "\0\0\x23\x28", 4);
+    memcpy(profile + 16, "RGB ", 4);
+    memcpy(profile + 36, "acsp", 4);
+    const pagella_extras extras = {.icc = profile, .icc_size = sizeof profile, .xmp = profile + 36, .xmp_size = 4};
+    const pagella_picture picture = {.pixels = pixels, .stride = 4, .width = 1, .height = 1, .layout = PAGELLA_RGBA};
+    for (int n = 0, is_over = 0; is_over == 0; ++n) {
+        uint8_t *file = NULL;
+        size_t size = 0;
+        pagella_extras *back = NULL;
+        atomic_store(&left, n);
+        pagella_status status = pagella_write(&picture, &(pagella_options){.extras = &extras}, &file, &size);
+        CHECK((status == PAGELLA_OK) == (file != NULL));
+        status = file != NULL ? pagella_read_extras(file, size, NULL, &back) : status;
+        is_over = atomic_load(&left) >= 0;
+        atomic_store(&left, -1);
+        CHECK(status == PAGELLA_OK ? back != NULL && back->icc_size == sizeof profile && back->xmp_size == 4U
+                                   : status == PAGELLA_NO_MEMORY && back == NULL);
+        pagella_free(back);
+        pagella_free(file);
+    }
+}
+
 int main(void) {
+    run_out_of_extras();
     uint8_t *p = __real_malloc(WIDTH * HEIGHT * 3);
     CHECK(p != NULL);
     for (int kind = 0; kind < 3; ++kind) {

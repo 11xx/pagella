@@ -3,6 +3,7 @@
 
 #include "check.h"
 #include "pagella.h"
+#include "same.h"
 
 /* For clang's libFuzzer: anything may be read, and whatever is read has to be the same in another layout. */
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
@@ -13,6 +14,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         return 0;
     }
     const pagella_options options = {.memory = (size_t)1U << 26U};
+    check_extras(data, size, &options);
     uint8_t *a = NULL;
     uint8_t *b = NULL;
     const pagella_status first = pagella_read_new(data, size, &options, PAGELLA_RGBA, &a, NULL);

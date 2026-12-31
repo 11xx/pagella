@@ -53,11 +53,51 @@ typedef struct pagella_picture {
     pagella_layout layout;
 } pagella_picture;
 
+/* How the chunk sRGB says that the colours are sRGB, and what matters most where a device cannot show them all. */
+typedef enum pagella_srgb {
+    PAGELLA_NOT_SAID = 0,
+    PAGELLA_SRGB_PERCEPTUAL,
+    PAGELLA_SRGB_RELATIVE,
+    PAGELLA_SRGB_SATURATION,
+    PAGELLA_SRGB_ABSOLUTE,
+} pagella_srgb;
+
+/*
+ * What a file says beside its pixels. Zeros say nothing. The library passes all this on to the byte and never acts on
+ * it. If several members say what the colours mean, only the first of these counts: primaries with transfer, icc, srgb,
+ * and gamma with chromaticities. Without any of them the colours are sRGB.
+ */
+typedef struct pagella_extras {
+    const uint8_t *icc; /* an ICC profile for RGB */
+    size_t icc_size;
+    const uint8_t *exif; /* begins with the byte order, "II" or "MM" */
+    size_t exif_size;
+    const uint8_t *xmp; /* text in UTF-8 */
+    size_t xmp_size;
+    /* What follows is only in PNG. First the numbers of ITU-T H.273: 12 and 13 are Display P3, 9 and 16 BT.2020 PQ. */
+    uint8_t primaries;
+    uint8_t transfer;
+    bool is_narrow; /* black and white are not 0 and the largest sample, as in films */
+    pagella_srgb srgb;
+    uint32_t gamma; /* times 100,000: 45455 for 1 / 2.2 */
+    uint32_t chromaticities[8]; /* x and y of white, red, green and blue, times 100,000 */
+    uint32_t density_x; /* pixels for each metre, or only their ratio */
+    uint32_t density_y;
+    bool is_per_metre;
+    /* The screen on which a picture was graded, for which primaries and transfer have to be there too. */
+    uint16_t screen_chromaticities[8]; /* x and y of red, green, blue and white, times 50,000 */
+    uint32_t screen_most; /* light in 1 / 10,000 cd/m2, as in what follows */
+    uint32_t screen_least;
+    uint32_t brightest_pixel;
+    uint32_t brightest_average; /* of all pixels of a frame */
+} pagella_extras;
+
 /* Null takes the usual ones, which are those of a structure full of zeros. */
 typedef struct pagella_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses. The file does not depend on it. */
     /* Most bytes that reading may take beside file and pixels. 0 stands for 256 MiB and 16 bytes for each pixel. */
     size_t memory;
+    const pagella_extras *extras; /* for writing, or null. What breaks the rules of PNG is a bad argument. */
 } pagella_options;
 
 /* Writes a complete file to memory that pagella_free releases. Colours are kept where alpha is 0. */
@@ -69,7 +109,7 @@ typedef struct pagella_info {
     uint32_t height;
     uint32_t bits; /* of a sample, or of an index into a table of colours: 1, 2, 4, 8 or 16 */
     bool has_alpha; /* or a colour that stands for nothing */
-    bool has_colours; /* the file says what its colours mean, with a profile or numbers; if not, they are sRGB */
+    bool has_colours; /* the file says that its colours are not sRGB: see pagella_read_extras */
 } pagella_info;
 
 /* Looks at the chunks before the pixels, so that the first part of a file may do. */
@@ -86,6 +126,14 @@ pagella_status pagella_read(const uint8_t *file, size_t size, const pagella_opti
 /* The same into new memory that pagella_free releases, whose rows follow without gaps. info may be null. */
 pagella_status pagella_read_new(const uint8_t *file, size_t size, const pagella_options *options, pagella_layout layout,
                                 uint8_t **pixels, pagella_info *info);
+
+/*
+ * Gives what a file says beside its pixels, in one block of memory that pagella_free releases. Parts that are damaged or
+ * break the rules are left out, and so is what a file that ends behind the start of its pixels has lost. All that this
+ * gives can be written again.
+ */
+pagella_status pagella_read_extras(const uint8_t *file, size_t size, const pagella_options *options,
+                                   pagella_extras **extras);
 
 /* Releases memory that this library returned; null is allowed. */
 void pagella_free(void *memory);

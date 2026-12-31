@@ -8,6 +8,7 @@
 
 #include "check.h"
 #include "pagella.h"
+#include "same.h"
 #include "sums.h"
 
 static uint64_t state;
@@ -54,6 +55,7 @@ static void read_once(const uint8_t *file, size_t size, size_t memory) {
         CHECK((read == PAGELLA_OK) == (pixels != NULL));
         CHECK(info.bits != 16U || read != PAGELLA_OK);
         pagella_free(pixels);
+        check_extras(exact, size, &options);
     }
     free(exact);
 }
@@ -74,6 +76,27 @@ static void mend(uint8_t *file, size_t size) {
     }
 }
 
+/* Some that take few bytes, so that damage finds them. */
+static pagella_extras some_extras(uint8_t profile[200]) {
+    static const uint8_t note[] = "MM\0*a note";
+    pagella_extras e = {.gamma = 1U + any(3), .density_x = any(2), .is_per_metre = any(2) != 0U};
+    memset(profile, 0, 200);
+    profile[3] = 200;
+    memcpy(profile + 16, "RGB ", 4);
+    memcpy(profile + 36, "acsp", 4);
+    e.icc = profile;
+    e.icc_size = any(2) != 0U ? 200 : 0;
+    e.exif = note;
+    e.exif_size = any(2) != 0U ? sizeof note : 0;
+    e.xmp = note + 4;
+    e.xmp_size = any(2) != 0U ? 6 : 0;
+    e.primaries = (uint8_t)any(3);
+    e.transfer = e.primaries;
+    e.screen_most = e.primaries;
+    e.srgb = (pagella_srgb)any(5);
+    return e;
+}
+
 /* What libpng makes of a picture. */
 static uint8_t *write_theirs(const uint8_t *p, uint32_t w, uint32_t h, size_t *size) {
     png_image image = {.version = PNG_IMAGE_VERSION, .width = w, .height = h, .format = PNG_FORMAT_RGBA};
@@ -90,7 +113,8 @@ static void break_file(const uint8_t *file, size_t size) {
     for (int round = 0; round < 24; ++round) {
         memcpy(broken, file, size);
         size_t length = size;
-        const uint32_t early = any(3) != 0U && size > 80U ? 80U : (uint32_t)size; /* most is decided at the start */
+        const uint32_t early =
+            any(3) != 0U && size > 240U ? 80U + 160U * any(2) : (uint32_t)size; /* most is decided at the start */
         for (uint32_t n = 1U + any(4); n > 0U; --n) {
             const uint32_t at = any(5) == 0U ? any((uint32_t)size) : 20U + any(early - 20U);
             switch (any(4)) {
@@ -130,7 +154,10 @@ int main(int argc, char **argv) {
             .pixels = p, .stride = (size_t)w * 4U, .width = w, .height = h, .layout = PAGELLA_RGBA};
         uint8_t *file = NULL;
         size_t size = 0;
-        CHECK(pagella_write(&picture, NULL, &file, &size) == PAGELLA_OK);
+        uint8_t profile[200];
+        const pagella_extras extras = some_extras(profile);
+        const pagella_options options = {.extras = any(2) != 0U ? &extras : NULL};
+        CHECK(pagella_write(&picture, &options, &file, &size) == PAGELLA_OK);
         break_file(file, size);
         pagella_free(file);
 

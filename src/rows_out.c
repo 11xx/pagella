@@ -137,6 +137,15 @@ static void use_colours(pag_plan *l) {
     }
 }
 
+void pag_plan_avoid_grey(pag_plan *l) {
+    if (l->kind == PAG_GREY) {
+        l->kind = PAG_INDEXED;
+        for (uint32_t i = 0; i < l->colour_count; ++i) { /* grey is the same in all layouts */
+            l->place[find_place(l, l->colours[i])] = (uint16_t)(1U + i);
+        }
+    }
+}
+
 static bool has_solid_alpha(const pagella_picture *a) {
     for (uint32_t y = 0; y < a->height; ++y) {
         const uint8_t *row = a->pixels + y * a->stride;

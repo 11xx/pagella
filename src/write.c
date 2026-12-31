@@ -7,6 +7,7 @@
 
 #include "chunks.h"
 #include "deflate.h"
+#include "extras.h"
 #include "pool.h"
 #include "rows_out.h"
 #include "sums.h"
@@ -14,8 +15,6 @@
 
 enum {
     PIECE_BYTES = 256 * 1024,
-    ZLIB_HEAD = 2,
-    ADLER = 4,
     HEAD_ROOM = 1200, /* signature, size, colours and the like */
     MOST_SIDE = 0x7FFFFFFF,
 };
@@ -28,6 +27,7 @@ typedef struct piece {
 
 typedef struct job {
     pag_plan plan;
+    const pagella_extras *extras;
     uint32_t piece_rows, count;
     size_t line; /* bytes of a row and its filter */
     uint8_t *memory; /* for each thread its share of it */
@@ -42,21 +42,6 @@ typedef struct job {
     bool has_failed; /* memory ran out */
 } job;
 
-static void store_number(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)(v >> 24U);
-    p[1] = (uint8_t)(v >> 16U);
-    p[2] = (uint8_t)(v >> 8U);
-    p[3] = (uint8_t)v;
-}
-
-/* Adds what stands around the contents of a chunk, for which there is room in front. Returns its size. */
-static size_t end_chunk(uint8_t *chunk, const char *name, size_t length) {
-    store_number(chunk, (uint32_t)length);
-    memcpy(chunk + 4, name, 4);
-    store_number(chunk + PAG_CHUNK_HEAD + length, pag_crc(0, chunk + 4, length + 4U));
-    return length + PAG_CHUNK_HEAD + PAG_CHUNK_END;
-}
-
 static size_t write_colours(const pag_plan *l, uint8_t *to) {
     uint8_t *p = to + PAG_CHUNK_HEAD;
     uint32_t clear = 0; /* those that have an alpha stand in front */
@@ -67,37 +52,44 @@ static size_t write_colours(const pag_plan *l, uint8_t *to) {
         p[3U * i + 2U] = (uint8_t)(c >> 16U);
         clear += (c >> 24U != 255U) ? 1U : 0U;
     }
-    size_t size = end_chunk(to, "PLTE", (size_t)l->colour_count * 3U);
+    size_t size = pag_end_chunk(to, "PLTE", (size_t)l->colour_count * 3U);
     if (clear != 0U) {
         p = to + size + PAG_CHUNK_HEAD;
         for (uint32_t i = 0; i < clear; ++i) {
             p[i] = (uint8_t)(l->colours[i] >> 24U);
         }
-        size += end_chunk(to + size, "tRNS", clear);
+        size += pag_end_chunk(to + size, "tRNS", clear);
     }
     return size;
 }
 
-static void write_head(job *j) {
+/* False when memory runs out. */
+static bool write_head(job *j) {
     static const uint8_t signature[PAG_SIGNATURE] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     const pag_plan *l = &j->plan;
     uint8_t *to = j->file;
     memcpy(to, signature, PAG_SIGNATURE);
     to += PAG_SIGNATURE;
     uint8_t *p = to + PAG_CHUNK_HEAD;
-    store_number(p, l->picture->width);
-    store_number(p + 4, l->picture->height);
+    pag_store_number(p, l->picture->width);
+    pag_store_number(p + 4, l->picture->height);
     const uint8_t rest[5] = {(uint8_t)l->bits, (uint8_t)l->kind, 0, 0, 0};
     memcpy(p + 8, rest, sizeof rest);
-    to += end_chunk(to, "IHDR", 13);
+    to += pag_end_chunk(to, "IHDR", 13);
+    size_t size = 0;
+    if (!pag_extras_write(j->extras, to, &size)) {
+        return false;
+    }
+    to += size;
     if (l->kind == PAG_INDEXED) {
         to += write_colours(l, to);
     }
     if (j->count > 1U) {
-        store_number(to + PAG_CHUNK_HEAD, j->piece_rows);
-        to += end_chunk(to, PAG_PIECES_NAME, 4);
+        pag_store_number(to + PAG_CHUNK_HEAD, j->piece_rows);
+        to += pag_end_chunk(to, PAG_PIECES_NAME, 4);
     }
     j->size = (size_t)(to - j->file);
+    return true;
 }
 
 static bool append(job *j, const uint8_t *bytes, size_t size) {
@@ -144,7 +136,7 @@ static size_t lines_room(const job *j) {
 }
 
 static size_t coded_room(const job *j) {
-    return PAG_CHUNK_HEAD + ZLIB_HEAD + pag_deflate_bound(j->piece_rows * j->line) + PAG_CHUNK_END;
+    return PAG_CHUNK_HEAD + PAG_ZLIB_HEAD + pag_deflate_bound(j->piece_rows * j->line) + PAG_CHUNK_END;
 }
 
 static void piece_task(void *context, uint32_t worker, uint32_t index) {
@@ -165,15 +157,15 @@ static void piece_task(void *context, uint32_t worker, uint32_t index) {
     to += pag_deflate_piece(j->coders[worker], &lines, is_last, to);
     j->adlers[index] = pag_adler(1, bytes, lines.size);
     if (j->count == 1U) {
-        store_number(to, j->adlers[0]);
-        to += ADLER;
+        pag_store_number(to, j->adlers[0]);
+        to += PAG_ADLER;
     }
-    hand_over(j, index, chunk, end_chunk(chunk, "IDAT", (size_t)(to - chunk) - PAG_CHUNK_HEAD));
+    hand_over(j, index, chunk, pag_end_chunk(chunk, "IDAT", (size_t)(to - chunk) - PAG_CHUNK_HEAD));
 }
 
 /* The checksum of all pieces, in a chunk of its own so that none of them has to wait, and the end. */
 static bool write_end(job *j) {
-    uint8_t end[PAG_CHUNK_HEAD + ADLER + PAG_CHUNK_END + PAG_CHUNK_HEAD + PAG_CHUNK_END];
+    uint8_t end[PAG_CHUNK_HEAD + PAG_ADLER + PAG_CHUNK_END + PAG_CHUNK_HEAD + PAG_CHUNK_END];
     size_t size = 0;
     if (j->count > 1U) {
         uint32_t adler = 1;
@@ -183,10 +175,10 @@ static bool write_end(job *j) {
             const uint32_t rows = (left < j->piece_rows) ? left : j->piece_rows;
             adler = pag_adler_join(adler, j->adlers[i], (uint64_t)rows * j->line);
         }
-        store_number(end + PAG_CHUNK_HEAD, adler);
-        size = end_chunk(end, "IDAT", ADLER);
+        pag_store_number(end + PAG_CHUNK_HEAD, adler);
+        size = pag_end_chunk(end, "IDAT", PAG_ADLER);
     }
-    size += end_chunk(end + size, "IEND", 0);
+    size += pag_end_chunk(end + size, "IEND", 0);
     return append(j, end, size);
 }
 
@@ -197,8 +189,8 @@ static bool write_pieces(job *j, uint32_t threads) {
         j->coders[i] = pag_deflate_new(j->piece_rows * j->line);
         is_fine = j->coders[i] != NULL;
     }
+    is_fine = is_fine && write_head(j);
     if (is_fine) {
-        write_head(j);
         pag_pool_run(pool, j->count, piece_task, j);
     }
     pag_pool_close(pool);
@@ -217,7 +209,7 @@ static pagella_status write_file(job *j, uint32_t asked) {
     const size_t row = (j->plan.row_bytes > j->plan.picture->width) ? j->plan.row_bytes : j->plan.picture->width;
     j->share = (lines_room(j) + coded_room(j) + row + PAG_DEFLATE_AROUND + 63U) & ~(size_t)63U;
     const uint32_t threads = pag_threads_for((uint64_t)height * j->line, asked, j->count);
-    j->room = HEAD_ROOM + coded_room(j);
+    j->room = HEAD_ROOM + pag_extras_bound(j->extras) + coded_room(j);
     j->file = malloc(j->room);
     j->memory = malloc(threads * j->share);
     j->waiting = calloc(j->count, sizeof *j->waiting);
@@ -246,14 +238,23 @@ pagella_status pagella_write(const pagella_picture *picture, const pagella_optio
     if (picture->stride / bytes < picture->width) {
         return PAGELLA_BAD_ARGUMENT;
     }
-    if (picture->width > MOST_SIDE / 8 || picture->height > MOST_SIDE) {
+    const pagella_extras *extras = (options != NULL) ? options->extras : NULL;
+    if (!pag_extras_are_sound(extras)) {
+        return PAGELLA_BAD_ARGUMENT;
+    }
+    if (picture->width > MOST_SIDE / 8 || picture->height > MOST_SIDE ||
+        (extras != NULL && pag_extras_bound(extras) == 0U)) {
         return PAGELLA_TOO_LARGE;
     }
     job *j = calloc(1, sizeof *j);
     if (j == NULL) {
         return PAGELLA_NO_MEMORY;
     }
+    j->extras = extras;
     pag_plan_make(&j->plan, picture);
+    if (extras != NULL && extras->icc_size != 0U) {
+        pag_plan_avoid_grey(&j->plan); /* the profile is one for colours */
+    }
     pthread_mutex_init(&j->lock, NULL);
     const pagella_status status = write_file(j, (options != NULL) ? options->threads : 0U);
     pthread_mutex_destroy(&j->lock);

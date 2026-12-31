@@ -33,6 +33,26 @@ bool pag_is_sound(const uint8_t *chunk, uint32_t length) {
 #endif
 }
 
+size_t pag_end_chunk(uint8_t *chunk, const char *name, size_t length) {
+    pag_store_number(chunk, (uint32_t)length);
+    memcpy(chunk + 4, name, 4);
+    pag_store_number(chunk + PAG_CHUNK_HEAD + length, pag_crc(0, chunk + 4, length + 4U));
+    return length + PAG_CHUNK_HEAD + PAG_CHUNK_END;
+}
+
+bool pag_is_zlib_head(const uint8_t *p) {
+    return (p[0] & 15U) == 8U && p[0] >> 4U <= 7U && (p[1] & 0x20U) == 0U && pag_pair(p) % 31U == 0U;
+}
+
+bool pag_is_whole(uint32_t adler, uint32_t said) {
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    (void)adler, (void)said;
+    return true;
+#else
+    return adler == said;
+#endif
+}
+
 static bool read_size(const uint8_t *p, pag_head *h) {
     h->width = pag_number(p);
     h->height = pag_number(p + 4);
@@ -86,14 +106,18 @@ static void read_transparency(const uint8_t *p, uint32_t length, pag_head *h) {
         h->has_key = h->colour_count != 0U && length <= h->colour_count;
     } else if ((h->kind == PAG_GREY && length == 2U) || (h->kind == PAG_RGB && length == 6U)) {
         for (uint32_t i = 0; i < length / 2U; ++i) {
-            h->key[i] = (uint16_t)(((uint32_t)p[2U * i] << 8U | p[2U * i + 1U]) & ((1U << h->bits) - 1U));
+            h->key[i] = (uint16_t)(pag_pair(p + (size_t)i * 2U) & ((1U << h->bits) - 1U));
         }
         h->has_key = true;
     }
 }
 
-static bool is_named(const uint8_t *chunk, const char *name) {
-    return memcmp(chunk + 4, name, 4) == 0;
+/* Of several chunks that say what the colours mean, the one of the highest rank counts. */
+static void rank_colours(pag_head *h, pag_rank rank, bool has_colours) {
+    if (rank >= h->colour_rank) {
+        h->colour_rank = rank;
+        h->has_colours = has_colours;
+    }
 }
 
 /* Takes a chunk that is whole. */
@@ -103,18 +127,24 @@ static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head
     if (!pag_is_sound(chunk, length)) {
         return is_needed ? PAGELLA_DAMAGED : PAGELLA_OK;
     }
-    if (is_named(chunk, "PLTE")) {
+    if (pag_is_named(chunk, "PLTE")) {
         return read_colours(p, length, h) ? PAGELLA_OK : PAGELLA_DAMAGED;
     }
-    if (is_named(chunk, "tRNS")) {
+    if (pag_is_named(chunk, "tRNS")) {
         read_transparency(p, length, h);
-    } else if (is_named(chunk, "iCCP") || is_named(chunk, "cICP") || is_named(chunk, "gAMA") ||
-               is_named(chunk, "cHRM")) {
-        h->has_colours = true;
-    } else if (is_named(chunk, PAG_PIECES_NAME) && length == 4U) {
+    } else if (pag_is_named(chunk, "cICP") && length == 4U) {
+        static const uint8_t srgb[4] = {1, 13, 0, 1};
+        rank_colours(h, PAG_RANK_CICP, memcmp(p, srgb, sizeof srgb) != 0);
+    } else if (pag_is_named(chunk, "iCCP")) {
+        rank_colours(h, PAG_RANK_ICC, true);
+    } else if (pag_is_named(chunk, "sRGB")) {
+        rank_colours(h, PAG_RANK_SRGB, false);
+    } else if (pag_is_named(chunk, "gAMA") || pag_is_named(chunk, "cHRM")) {
+        rank_colours(h, PAG_RANK_NUMBERS, true);
+    } else if (pag_is_named(chunk, PAG_PIECES_NAME) && length == 4U) {
         h->piece_rows = pag_number(p);
     } else if (is_needed) {
-        return is_named(chunk, "IHDR") || is_named(chunk, "IEND") ? PAGELLA_DAMAGED : PAGELLA_UNSUPPORTED;
+        return pag_is_named(chunk, "IHDR") || pag_is_named(chunk, "IEND") ? PAGELLA_DAMAGED : PAGELLA_UNSUPPORTED;
     }
     return PAGELLA_OK;
 }
@@ -130,7 +160,7 @@ pagella_status pag_read_head(const uint8_t *file, size_t size, pag_head *head) {
     }
     *head = (pag_head){0};
     const uint8_t *first = file + PAG_SIGNATURE;
-    if (pag_number(first) != 13U || !is_named(first, "IHDR") || !pag_is_sound(first, 13) ||
+    if (pag_number(first) != 13U || !pag_is_named(first, "IHDR") || !pag_is_sound(first, 13) ||
         !read_size(first + PAG_CHUNK_HEAD, head)) {
         return PAGELLA_DAMAGED;
     }
@@ -140,7 +170,7 @@ pagella_status pag_read_head(const uint8_t *file, size_t size, pag_head *head) {
         }
         const uint8_t *chunk = file + at;
         const uint32_t length = pag_number(chunk);
-        if (is_named(chunk, "IDAT")) {
+        if (pag_is_named(chunk, "IDAT")) {
             head->pixels = at;
             return (head->kind != PAG_INDEXED || head->colour_count != 0U) ? PAGELLA_OK : PAGELLA_DAMAGED;
         }

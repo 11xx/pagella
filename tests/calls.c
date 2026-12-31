@@ -60,6 +60,9 @@ static void read_calls(void) {
         /* Behind the last pixel stand only the checksum of their chunk and the chunk for the end. */
         CHECK(status == ((cut + 16U < size) ? PAGELLA_CUT_OFF : PAGELLA_OK));
     }
+    pagella_extras *extras = NULL;
+    CHECK(pagella_read_extras(file, size, NULL, &extras) == PAGELLA_OK && extras != NULL && extras->icc == NULL);
+    pagella_free(extras);
     uint8_t *made = NULL;
     file[0] = 'X';
     CHECK(pagella_read_new(file, size, NULL, PAGELLA_RGBA, &made, NULL) == PAGELLA_NOT_PNG && made == NULL);
