@@ -189,6 +189,7 @@ typedef struct part {
     const uint8_t *bytes;
     size_t size;
     uint8_t *made; /* to be freed, or null */
+    size_t room; /* of what was made */
 } part;
 
 typedef struct found {
@@ -199,51 +200,64 @@ typedef struct found {
     pagella_status status;
 } found;
 
+/* Memory for more bytes, which may stand beside the old one for a moment. False when the limit or the system forbids. */
+static bool grow(found *f, part *made, size_t room) {
+    if (f->memory < 2U * PAG_BEHIND || f->memory - 2U * PAG_BEHIND <= made->size) {
+        f->status = PAGELLA_TOO_LARGE;
+        return false;
+    }
+    const size_t left = f->memory - 2U * PAG_BEHIND;
+    room = ((room < left) ? room : left) + 2U * PAG_BEHIND;
+    uint8_t *more = realloc(made->made, room);
+    if (more == NULL) {
+        f->status = PAGELLA_NO_MEMORY;
+        return false;
+    }
+    f->memory = f->memory + made->room - room;
+    *made = (part){.bytes = more, .size = made->size, .made = more, .room = room};
+    return true;
+}
+
+static void drop_part(found *f, part *made) {
+    f->memory += made->room;
+    free(made->made);
+    *made = (part){0};
+}
+
 /* Reads a zlib stream, which a profile begins with its own size. False when it is damaged or too large. */
 static bool unpack(found *f, const uint8_t *data, size_t size, bool has_size, part *to) {
     if (size < PAG_ZLIB_HEAD || !pag_is_zlib_head(data)) {
         return false;
     }
-    pag_inflate *z = calloc(1, sizeof *z);
-    f->status = (z != NULL) ? f->status : PAGELLA_NO_MEMORY;
-    bool is_fine = z != NULL;
-    if (is_fine) {
-        z->in = (pag_in){.next = data + PAG_ZLIB_HEAD, .end = data + size};
-    }
-    uint8_t *made = NULL;
-    size_t at = 0;
-    size_t most = f->memory;
-    size_t room = FIRST_ROOM;
-    while (is_fine && z->block != PAG_ENDED) {
-        room = (room < most) ? room : most;
-        uint8_t *more = realloc(made, room + 2U * PAG_BEHIND);
-        if (more == NULL) {
-            f->status = PAGELLA_NO_MEMORY;
-            break;
-        }
-        made = more;
-        is_fine = pag_inflate_until(z, made, &at, room);
-        const bool knows_size = has_size && at >= 4U;
-        if (knows_size && pag_number(made) <= f->memory) {
-            most = pag_number(made);
-        }
-        if (is_fine && at >= most) { /* only ends of blocks may be left */
-            is_fine = at == most && pag_inflate_finish(z, made, at) && z->block == PAG_ENDED;
-            f->status = (is_fine || (knows_size && pag_number(made) == most)) ? f->status : PAGELLA_TOO_LARGE;
-            break;
-        }
-        room *= 2U;
-    }
-    uint32_t adler = 0;
-    is_fine = is_fine && f->status == PAGELLA_OK && pag_inflate_trailer(z, &adler) &&
-              pag_is_whole(pag_adler(1, made, at), adler);
-    free(z);
-    if (!is_fine) {
-        free(made);
+    if (f->memory < sizeof(pag_inflate)) {
+        f->status = PAGELLA_TOO_LARGE;
         return false;
     }
-    *to = (part){.bytes = made, .size = at, .made = made};
-    f->memory -= (at < f->memory) ? at : f->memory;
+    pag_inflate *z = calloc(1, sizeof *z);
+    if (z == NULL) {
+        f->status = PAGELLA_NO_MEMORY;
+        return false;
+    }
+    f->memory -= sizeof *z;
+    z->in = (pag_in){.next = data + PAG_ZLIB_HEAD, .end = data + size};
+    part made = {0};
+    size_t most = SIZE_MAX;
+    bool is_fine = true;
+    for (size_t room = FIRST_ROOM; is_fine && z->block != PAG_ENDED && made.size < most; room *= 2U) {
+        is_fine = grow(f, &made, (room < most) ? room : most) &&
+                  pag_inflate_until(z, made.made, &made.size, made.room - 2U * PAG_BEHIND);
+        most = (is_fine && has_size && made.size >= 4U) ? pag_number(made.made) : most;
+    }
+    uint32_t adler = 0;
+    is_fine = is_fine && made.size <= most && pag_inflate_finish(z, made.made, made.size) && z->block == PAG_ENDED &&
+              pag_inflate_trailer(z, &adler) && pag_is_whole(pag_adler(1, made.made, made.size), adler);
+    free(z);
+    f->memory += sizeof *z;
+    if (!is_fine) {
+        drop_part(f, &made);
+        return false;
+    }
+    *to = made;
     return true;
 }
 
@@ -259,8 +273,7 @@ static void read_profile(found *f, const uint8_t *p, uint32_t length) {
         if (is_profile(made.bytes, made.size, is_grey ? "GRAY" : "RGB ")) {
             f->icc = made;
         } else {
-            f->memory += made.size;
-            free(made.made);
+            drop_part(f, &made);
         }
     }
 }
@@ -288,8 +301,7 @@ static void read_xmp(found *f, const uint8_t *p, uint32_t length) {
     if (made.size != 0U && memchr(made.bytes, 0, made.size) == NULL) {
         f->xmp = made;
     } else {
-        f->memory += (made.made != NULL) ? made.size : 0U;
-        free(made.made);
+        drop_part(f, &made);
     }
 }
 
@@ -372,10 +384,11 @@ static const uint8_t *put_part(uint8_t **to, const part *p) {
 
 /* Puts all that was found into one block. */
 static pagella_status gather(const found *f, pagella_extras **extras) {
-    if (f->exif.size + (f->xmp.made == NULL ? f->xmp.size : 0U) > f->memory) {
+    const uint64_t size = (uint64_t)sizeof(pagella_extras) + f->icc.size + f->exif.size + f->xmp.size;
+    if (size > f->memory) {
         return PAGELLA_TOO_LARGE;
     }
-    pagella_extras *e = malloc(sizeof *e + f->icc.size + f->exif.size + f->xmp.size);
+    pagella_extras *e = malloc((size_t)size);
     if (e == NULL) {
         return PAGELLA_NO_MEMORY;
     }

@@ -1,0 +1,158 @@
+/* limits: the most bytes that reading may take beside file and pixels, for every way to read and for limits that are
+ * just enough and just not. Built with malloc and its kin wrapped. */
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "pagella.h"
+
+enum {
+    SIDE = 400,
+    FRONT = 16, /* bytes before each block, which hold its size */
+    NOTE = 60000,
+};
+
+static _Atomic size_t taken, most_taken;
+
+void *__real_malloc(size_t size);
+void __real_free(void *memory);
+void *__wrap_malloc(size_t size);
+void *__wrap_calloc(size_t count, size_t size);
+void *__wrap_realloc(void *old, size_t size);
+void __wrap_free(void *memory);
+
+void *__wrap_malloc(size_t size) {
+    uint8_t *block = __real_malloc(FRONT + size);
+    if (block == NULL) {
+        return NULL;
+    }
+    memcpy(block, &size, sizeof size);
+    const size_t now = atomic_fetch_add(&taken, size) + size;
+    size_t most = atomic_load(&most_taken);
+    while (now > most && !atomic_compare_exchange_weak(&most_taken, &most, now)) {
+    }
+    return block + FRONT;
+}
+
+void __wrap_free(void *memory) {
+    if (memory != NULL) {
+        size_t size;
+        memcpy(&size, (uint8_t *)memory - FRONT, sizeof size);
+        atomic_fetch_sub(&taken, size);
+        __real_free((uint8_t *)memory - FRONT);
+    }
+}
+
+void *__wrap_calloc(size_t count, size_t size) {
+    void *block = __wrap_malloc(count * size); /* a compiler would make malloc and memset this function again */
+    return (block != NULL) ? memset(block, 0, count * size) : NULL;
+}
+
+void *__wrap_realloc(void *old, size_t size) {
+    void *block = __wrap_malloc(size);
+    if (block != NULL && old != NULL) {
+        size_t before;
+        memcpy(&before, (uint8_t *)old - FRONT, sizeof before);
+        memcpy(block, old, (before < size) ? before : size);
+        __wrap_free(old);
+    }
+    return block;
+}
+
+typedef struct file {
+    uint8_t *at;
+    size_t size;
+} file;
+
+static uint8_t pixels[SIDE * SIDE * 4];
+
+static void draw(uint32_t frame) {
+    for (uint32_t i = 0; i < SIDE * SIDE; ++i) {
+        const uint32_t noise = (i + frame) * 2654435761U >> 27U;
+        const uint8_t made[4] = {(uint8_t)(i % SIDE / 4U + noise), (uint8_t)(i / SIDE), (uint8_t)noise,
+                                 (uint8_t)(255U - noise)};
+        memcpy(pixels + (size_t)i * 4U, made, 4);
+    }
+}
+
+/* A picture with a profile and text, or an animation. */
+static file write_file(bool is_moving) {
+    static uint8_t profile[NOTE];
+    static uint8_t text[NOTE];
+    memcpy(profile, "\0\0\xEA\x60", 4);
+    memcpy(profile + 16, "RGB ", 4);
+    memcpy(profile + 36, "acsp", 4);
+    memset(text, 'a', sizeof text);
+    const pagella_extras extras = {.icc = profile, .icc_size = NOTE, .xmp = text, .xmp_size = NOTE};
+    const pagella_options options = {.extras = &extras};
+    const pagella_picture picture = {pixels, SIDE * 4, SIDE, SIDE, PAGELLA_RGBA};
+    file f = {0};
+    draw(0);
+    if (!is_moving) {
+        CHECK(pagella_write(&picture, &options, &f.at, &f.size) == PAGELLA_OK);
+        return f;
+    }
+    pagella_animation_writer *writer = NULL;
+    CHECK(pagella_animation_writer_open(&(pagella_animation){SIDE, SIDE, 0}, &options, &writer) == PAGELLA_OK);
+    for (uint32_t i = 0; i < 3U; ++i) {
+        draw(i);
+        CHECK(pagella_animation_writer_add(writer, &picture, 100) == PAGELLA_OK);
+    }
+    CHECK(pagella_animation_writer_finish(writer, &f.at, &f.size) == PAGELLA_OK);
+    pagella_animation_writer_close(writer);
+    return f;
+}
+
+static bool drop_rows(void *context, uint32_t first_row, uint32_t rows, const uint8_t *from, size_t stride) {
+    (void)context, (void)first_row, (void)rows, (void)from, (void)stride;
+    return true;
+}
+
+static pagella_status read_somehow(const file *f, uint32_t way, const pagella_options *options) {
+    if (way < 2U) {
+        return pagella_read(f->at, f->size, options, PAGELLA_RGBA, pixels, SIDE * 4);
+    }
+    if (way == 2U) {
+        return pagella_read_rows(f->at, f->size, options, PAGELLA_RGBA, &(pagella_rows_sink){drop_rows, NULL});
+    }
+    if (way == 3U) {
+        pagella_extras *extras = NULL;
+        const pagella_status status = pagella_read_extras(f->at, f->size, options, &extras);
+        CHECK((status == PAGELLA_OK) == (extras != NULL && extras->icc_size == NOTE && extras->xmp_size == NOTE));
+        pagella_free(extras);
+        return status;
+    }
+    pagella_player *player = NULL;
+    pagella_shown shown = {0};
+    pagella_status status = pagella_player_open(f->at, f->size, options, PAGELLA_RGBA, &player);
+    while (status == PAGELLA_OK && !shown.is_end) {
+        status = pagella_player_next(player, pixels, SIDE * 4, &shown);
+    }
+    pagella_player_close(player);
+    return status;
+}
+
+int main(void) {
+    for (uint32_t way = 0; way < 6U; ++way) {
+        const file f = write_file(way == 5U);
+        const size_t before = atomic_load(&taken);
+        uint32_t read = 0;
+        for (size_t limit = 1; limit < 20000000U; limit += limit / 40U + 1U) {
+            const pagella_options options = {.threads = (way == 0U) ? 1U : 4U, .memory = limit};
+            atomic_store(&most_taken, before);
+            const pagella_status status = read_somehow(&f, way, &options);
+            const size_t most = atomic_load(&most_taken) - before;
+            if (most > limit || (status != PAGELLA_OK && status != PAGELLA_TOO_LARGE)) {
+                printf("way %u took %zu bytes of %zu: %s\n", way, most, limit, pagella_status_text(status));
+                return 1;
+            }
+            read += (status == PAGELLA_OK) ? 1U : 0U;
+        }
+        CHECK(read > 20U && atomic_load(&taken) == before);
+        pagella_free(f.at);
+    }
+    printf("no way to read takes more than it may\n");
+    return 0;
+}

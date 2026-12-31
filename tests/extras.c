@@ -430,7 +430,7 @@ static void keep_limits(void) {
         pagella_extras *e = NULL;
         CHECK(pagella_read_extras(file, size, &(pagella_options){.memory = 299999}, &e) == PAGELLA_TOO_LARGE);
         CHECK(e == NULL);
-        CHECK(pagella_read_extras(file, size, &(pagella_options){.memory = LONG}, &e) == PAGELLA_OK);
+        CHECK(pagella_read_extras(file, size, &(pagella_options){.memory = LONG + 1000}, &e) == PAGELLA_OK);
         CHECK(is_same(&given[i], e));
         pagella_free(e);
         pagella_free(file);

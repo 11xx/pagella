@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "buffer.h"
 #include "chunks.h"
 #include "layout.h"
 #include "read.h"
@@ -31,7 +30,7 @@ struct pagella_player {
     const uint8_t *file;
     size_t size;
     size_t at; /* of the next chunk */
-    pagella_options options;
+    pagella_options options; /* its memory is what may still be taken, and never 0 */
     pag_head head;
     pagella_layout layout, canvas_layout;
     pag_shape shape, canvas_shape;
@@ -49,6 +48,9 @@ pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagel
                                    pagella_layout layout, pagella_player **player) {
     if (file == NULL || player == NULL || (unsigned)layout >= PAG_LAYOUTS) {
         return PAGELLA_BAD_ARGUMENT;
+    }
+    if (options != NULL && options->memory != 0U && options->memory <= sizeof(pagella_player)) {
+        return PAGELLA_TOO_LARGE;
     }
     pagella_player *p = calloc(1, sizeof *p);
     if (p == NULL) {
@@ -69,11 +71,13 @@ pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagel
         status = PAGELLA_UNSUPPORTED;
     }
     /* One canvas is the picture, one what comes back later, and one a frame that is blended. */
-    if (status == PAGELLA_OK && p->head.height > pag_memory_limit(&p->head, options) / 3U / row) {
+    const uint64_t limit = pag_memory_limit(&p->head, options);
+    if (status == PAGELLA_OK && p->head.height > (limit - sizeof *p) / 3U / row) {
         status = PAGELLA_TOO_LARGE;
     }
     if (status == PAGELLA_OK) {
         p->canvas_row = (size_t)row;
+        p->options.memory = (size_t)(limit - sizeof *p) - p->canvas_row * p->head.height;
         p->canvas = calloc(p->head.height, p->canvas_row);
         status = (p->canvas != NULL) ? PAGELLA_OK : PAGELLA_NO_MEMORY;
     }
@@ -106,12 +110,34 @@ static void move_place(const pagella_player *p, const pagella_rectangle *r, uint
     }
 }
 
+/* Bytes of a part of the canvas. */
+static size_t place_bytes(const pagella_player *p, const pagella_rectangle *r) {
+    return (size_t)r->width * p->pixel * r->height;
+}
+
+/* Memory within the limit, or null and why there is none. */
+static uint8_t *take(pagella_player *p, size_t size, pagella_status *status) {
+    if (size >= p->options.memory) {
+        *status = PAGELLA_TOO_LARGE;
+        return NULL;
+    }
+    uint8_t *bytes = malloc((size != 0U) ? size : 1U);
+    *status = (bytes != NULL) ? PAGELLA_OK : PAGELLA_NO_MEMORY;
+    p->options.memory -= (bytes != NULL) ? size : 0U;
+    return bytes;
+}
+
+static void give_back(pagella_player *p, uint8_t *bytes, size_t size) {
+    p->options.memory += (bytes != NULL) ? size : 0U;
+    free(bytes);
+}
+
 /* Does with the place of the last frame what that said. */
 static void dispose_last(pagella_player *p) {
     const pagella_rectangle *r = &p->last.place;
     if (p->last.dispose == TAKE_BACK) {
         move_place(p, r, p->kept, true);
-        free(p->kept);
+        give_back(p, p->kept, place_bytes(p, r));
         p->kept = NULL;
     } else if (p->last.dispose == CLEAR) {
         uint8_t *at = canvas_at(p, r);
@@ -195,11 +221,12 @@ static pagella_status draw_frame(pagella_player *p, const frame *f, const uint8_
         return pag_read_stream(&head, data, size, &p->options, p->canvas_layout, to, p->canvas_row);
     }
     const size_t row = (size_t)head.width * p->pixel;
-    uint8_t *made = malloc(row * head.height);
+    pagella_status status;
+    uint8_t *made = take(p, row * head.height, &status);
     if (made == NULL) {
-        return PAGELLA_NO_MEMORY;
+        return status;
     }
-    const pagella_status status = pag_read_stream(&head, data, size, &p->options, p->canvas_layout, made, row);
+    status = pag_read_stream(&head, data, size, &p->options, p->canvas_layout, made, row);
     for (uint32_t y = 0; status == PAGELLA_OK && y < head.height; ++y, to += p->canvas_row) {
         if (p->head.bits == 16U) {
             blend_deep_row(made + y * row, to, head.width);
@@ -207,7 +234,7 @@ static pagella_status draw_frame(pagella_player *p, const frame *f, const uint8_
             blend_row(made + y * row, to, head.width);
         }
     }
-    free(made);
+    give_back(p, made, row * head.height);
     return status;
 }
 
@@ -262,8 +289,9 @@ static pagella_status find_frame(pagella_player *p, frame *f, chunk *c) {
     }
 }
 
-/* Passes the chunks of a frame, and joins what they hold. Other chunks may stand between them. */
-static pagella_status join_frame(pagella_player *p, pag_buffer *to) {
+/* Passes the chunks of a frame, checks them, and counts what they hold. Other chunks may stand between them. */
+static pagella_status pass_frame(pagella_player *p, size_t *size) {
+    *size = 0;
     for (;;) {
         chunk c;
         const pagella_status status = look_at_chunk(p, &c);
@@ -274,16 +302,25 @@ static pagella_status join_frame(pagella_player *p, pag_buffer *to) {
             return PAGELLA_OK;
         }
         if (pag_is_named(c.at, "fdAT")) {
-            const uint8_t *from = c.at + PAG_CHUNK_HEAD;
-            if (c.length < NUMBER || !pag_is_sound(c.at, c.length) || pag_number(from) != p->number) {
+            if (c.length < NUMBER || !pag_is_sound(c.at, c.length) || pag_number(c.at + PAG_CHUNK_HEAD) != p->number) {
                 return PAGELLA_DAMAGED;
             }
-            if (!pag_buffer_add(to, from + NUMBER, c.length - NUMBER)) {
-                return PAGELLA_NO_MEMORY;
-            }
+            *size += c.length - NUMBER;
             p->number += 1U;
         }
         pass_chunk(p, &c);
+    }
+}
+
+/* Joins what the chunks of a frame hold, which end where the player is now. */
+static void join_frame(const pagella_player *p, const uint8_t *at, uint8_t *to) {
+    for (const uint8_t *end = p->file + p->at; at < end;) {
+        const size_t length = pag_number(at);
+        if (pag_is_named(at, "fdAT")) {
+            memcpy(to, at + PAG_CHUNK_HEAD + NUMBER, length - NUMBER);
+            to += length - NUMBER;
+        }
+        at += length + PAG_CHUNK_HEAD + PAG_CHUNK_END;
     }
 }
 
@@ -311,19 +348,20 @@ static pagella_status read_pixels(pagella_player *p, const frame *f, const chunk
         }
         return first;
     }
-    pag_buffer data = {0};
-    pagella_status status = join_frame(p, &data);
+    size_t size = 0;
+    pagella_status status = pass_frame(p, &size);
     if (status == PAGELLA_OK && f->dispose == TAKE_BACK) {
-        p->kept = malloc((size_t)f->place.width * p->pixel * f->place.height);
-        status = (p->kept != NULL) ? PAGELLA_OK : PAGELLA_NO_MEMORY;
-    }
-    if (status == PAGELLA_OK) {
-        if (f->dispose == TAKE_BACK) {
+        p->kept = take(p, place_bytes(p, &f->place), &status);
+        if (status == PAGELLA_OK) {
             move_place(p, &f->place, p->kept, false);
         }
-        status = draw_frame(p, f, data.bytes, data.size);
     }
-    free(data.bytes);
+    uint8_t *data = (status == PAGELLA_OK) ? take(p, size, &status) : NULL;
+    if (data != NULL) {
+        join_frame(p, c->at, data);
+        status = draw_frame(p, f, data, size);
+    }
+    give_back(p, data, size);
     return status;
 }
 
