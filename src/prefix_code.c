@@ -1,12 +1,29 @@
 #include "prefix_code.h"
 
 #include <stdbool.h>
-#include <stdlib.h>
 
-static int by_frequency(const void *a, const void *b) {
-    uint64_t left = *(const uint64_t *)a;
-    uint64_t right = *(const uint64_t *)b;
-    return (left > right) - (left < right);
+/* Sorts by a byte of the numbers at a time, from the lowest that holds a frequency on. Few need more than two. */
+static uint64_t *sort_leaves(uint64_t *leaves, uint64_t *room, uint32_t count) {
+    uint64_t all = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        all |= leaves[i];
+    }
+    for (uint32_t shift = 16; shift < 48U && all >> shift != 0U; shift += 8U) {
+        uint32_t start[257] = {0};
+        for (uint32_t i = 0; i < count; ++i) {
+            start[(leaves[i] >> shift & 255U) + 1U] += 1U;
+        }
+        for (uint32_t v = 0; v < 256U; ++v) {
+            start[v + 1U] += start[v];
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            room[start[leaves[i] >> shift & 255U]++] = leaves[i];
+        }
+        uint64_t *sorted = room;
+        room = leaves;
+        leaves = sorted;
+    }
+    return leaves;
 }
 
 /* Merges the two lightest nodes until one is left, then moves leaves below max_bits until the lengths make a code. */
@@ -26,7 +43,9 @@ void pag_prefix_assign_lengths(const uint32_t *freq, uint32_t symbols, uint32_t 
     if (used < 2U) {
         return;
     }
-    qsort(leaves, used, sizeof *leaves, by_frequency);
+    uint64_t *sorted = sort_leaves(leaves, weight, used);
+    weight = (sorted == leaves) ? weight : leaves;
+    leaves = sorted;
 
     uint32_t leaf = 0;
     uint32_t node = 0;
