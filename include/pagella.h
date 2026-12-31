@@ -174,6 +174,21 @@ pagella_status pagella_read(const uint8_t *file, size_t size, const pagella_opti
 pagella_status pagella_read_new(const uint8_t *file, size_t size, const pagella_options *options, pagella_layout layout,
                                 uint8_t **pixels, pagella_info *info);
 
+typedef struct pagella_rectangle {
+    uint32_t left;
+    uint32_t top;
+    uint32_t width;
+    uint32_t height;
+} pagella_rectangle;
+
+/*
+ * Reads only a rectangle inside a picture, as if that were all of it. Rows down to the last one of the rectangle are
+ * unpacked on the way, so that it is there the sooner the higher up it stands. What stands further down is not looked
+ * at, and so faults there may go unnoticed. This takes the memory of pagella_read_rows.
+ */
+pagella_status pagella_read_part(const uint8_t *file, size_t size, const pagella_options *options,
+                                 pagella_layout layout, pagella_rectangle part, uint8_t *pixels, size_t stride);
+
 /* Takes rows from top to bottom, by one thread at a time but not always the same one. */
 typedef struct pagella_rows_sink {
     bool (*write)(void *context, uint32_t first_row, uint32_t rows, const uint8_t *pixels, size_t stride);
@@ -222,13 +237,6 @@ pagella_status pagella_animation_writer_finish(pagella_animation_writer *writer,
 
 /* Null is allowed. */
 void pagella_animation_writer_close(pagella_animation_writer *writer);
-
-typedef struct pagella_rectangle {
-    uint32_t left;
-    uint32_t top;
-    uint32_t width;
-    uint32_t height;
-} pagella_rectangle;
 
 /* A frame as it is played. */
 typedef struct pagella_shown {

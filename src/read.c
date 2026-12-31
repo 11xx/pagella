@@ -41,6 +41,7 @@ typedef struct job {
     /* Rows for a sink take turns in the pixels, behind the last one of those before. Null for a picture in memory. */
     const pagella_rows_sink *sink;
     uint32_t given; /* rows that the sink has */
+    uint32_t above, enough; /* rows in front of a part, which the sink ignores, and all with those of the part */
     bool has_sink_failed;
 } job;
 
@@ -240,6 +241,7 @@ typedef struct stretch {
     uint32_t said; /* what the stream says behind the last one */
     bool has_more; /* the stream goes on behind the last row */
     uint8_t *pixels; /* where they go, or null for the sink, a few at a time */
+    bool is_passed; /* it stands above a part, and has to be sound but goes nowhere */
 } stretch;
 
 /* Bytes of the rows of a stretch before they are compressed. */
@@ -251,6 +253,14 @@ static uint64_t stretch_bytes(const pag_head *h, const stretch *s) {
         sum += (g.width != 0U) ? (uint64_t)(pag_row_bytes(h, g.width) + 1U) * rows : 0U;
     }
     return sum;
+}
+
+static bool have_filters(const uint8_t *rows, uint32_t count, size_t line) {
+    bool are_fine = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        are_fine = are_fine && rows[i * line] < PAG_FILTERS;
+    }
+    return are_fine;
 }
 
 static bool flow_rows(job *j, flow *f, rows_room *room, const stretch *s, uint64_t wanted) {
@@ -268,7 +278,8 @@ static bool flow_rows(job *j, flow *f, rows_room *room, const stretch *s, uint64
             if (y == s->first && y != 0U && rows[0] > PAG_SUB) {
                 return false;
             }
-            const bool is_placed = (s->pixels == NULL)
+            const bool is_placed = s->is_passed ? have_filters(rows, count, line)
+                                   : (s->pixels == NULL)
                                        ? pass_rows(j, room, &g, rows, count, y)
                                        : place_rows(j, room, &g, rows, count, y,
                                                     s->pixels + (size_t)(y - s->first) * j->stride, y == s->first);
@@ -304,7 +315,8 @@ static needs needs_of(const job *j, const stretch *s) {
 
 /*
  * Reads a stretch, and all that follows it if it is the last one, but for bytes that no row needs. False when it is
- * damaged, or refers to anything before it. A stretch at row 0 begins with the head of the stream.
+ * damaged, or refers to anything before it. A stretch at row 0 begins with the head of the stream. What stands
+ * behind a part of the picture is not looked at.
  */
 static bool read_stretch(job *j, stretch *s, uint8_t *memory, bool is_last) {
     const needs n = needs_of(j, s);
@@ -323,15 +335,19 @@ static bool read_stretch(job *j, stretch *s, uint8_t *memory, bool is_last) {
     }
     const bool is_read =
         (s->first != 0U || pag_inflate_head(&f->z)) && flow_rows(j, f, &room, s, stretch_bytes(&j->head, s));
+    s->adler = f->adler;
+    if (j->enough < j->head.height && !j->head.is_interlaced && s->end == SIZE_MAX) {
+        s->said = s->adler;
+        return is_read && pag_feed_prove(&f->feed, (size_t)(f->z.in.end - f->z.in.next));
+    }
     const bool is_whole = is_read && f->at == f->used && pag_inflate_finish(&f->z, f->bytes, &f->at) &&
                           (f->z.block == PAG_ENDED) == is_last && (!is_last || pag_inflate_trailer(&f->z, &s->said));
     s->has_more = is_read && f->at > f->used;
-    s->adler = f->adler;
     return (j->is_stream || pag_feed_drain(&f->feed)) && (is_whole || s->has_more);
 }
 
 static pagella_status read_in_order(job *j) {
-    stretch all = {.at = j->head.pixels, .end = SIZE_MAX, .rows = j->head.height, .pixels = j->pixels};
+    stretch all = {.at = j->head.pixels, .end = SIZE_MAX, .rows = j->enough, .pixels = j->pixels};
     if (j->sink != NULL && !j->head.is_interlaced) {
         all.pixels = NULL;
     }
@@ -404,7 +420,7 @@ static bool find_chunks(const job *j, stretch *s, uint32_t count) {
 typedef struct stretches {
     job *job;
     stretch *all;
-    uint32_t count;
+    uint32_t count, needed; /* those down to the end of a part, or all */
     uint8_t *memory; /* for each thread its share of it */
     size_t share;
     _Atomic bool has_failed;
@@ -435,7 +451,7 @@ static void stretch_task(void *context, uint32_t worker, uint32_t index) {
     }
     s->pixels = (j->sink == NULL) ? j->pixels + (size_t)s->first * j->stride : memory + needs_of(j, s).all;
     if (!read_stretch(j, s, memory, index + 1U == t->count) || s->has_more ||
-        (j->sink != NULL && !give_in_turn(t, s))) {
+        (j->sink != NULL && !s->is_passed && !give_in_turn(t, s))) {
         pthread_mutex_lock(&t->lock);
         atomic_store(&t->has_failed, true);
         pthread_cond_broadcast(&t->moved);
@@ -443,13 +459,13 @@ static void stretch_task(void *context, uint32_t worker, uint32_t index) {
     }
 }
 
-/* Reads all stretches, whose rows and chunks are known. */
+/* Reads the stretches that are needed, whose rows and chunks are known. */
 static bool read_stretches(stretches *t, uint32_t asked) {
     job *j = t->job;
     const pag_head *h = &j->head;
     const uint64_t line = pag_row_bytes(h, h->width) + 1U;
     uint64_t share = 0;
-    for (uint32_t i = 0; i < t->count; ++i) {
+    for (uint32_t i = 0; i < t->needed; ++i) {
         const needs n = needs_of(j, &t->all[i]);
         const uint64_t waiting = (j->sink != NULL) ? (uint64_t)t->all[i].rows * j->stride : 0U;
         if (waiting > WAITING) {
@@ -458,7 +474,7 @@ static bool read_stretches(stretches *t, uint32_t asked) {
         share = (n.all + waiting > share) ? n.all + waiting : share;
     }
     share = (share + 63U) & ~UINT64_C(63);
-    const uint32_t threads = pag_threads_for(line * h->height, asked, t->count);
+    const uint32_t threads = pag_threads_for(line * j->enough, asked, t->needed);
     if (threads < 2U || share > (j->memory - t->count * sizeof *t->all) / threads) {
         return false;
     }
@@ -468,17 +484,20 @@ static bool read_stretches(stretches *t, uint32_t asked) {
     if (pool != NULL) {
         pthread_mutex_init(&t->lock, NULL);
         pthread_cond_init(&t->moved, NULL);
-        pag_pool_run(pool, t->count, stretch_task, t);
+        pag_pool_run(pool, t->needed, stretch_task, t);
         pag_pool_close(pool);
         pthread_cond_destroy(&t->moved);
         pthread_mutex_destroy(&t->lock);
     }
     free(t->memory);
+    if (pool == NULL || atomic_load(&t->has_failed) || t->needed < t->count) {
+        return pool != NULL && !atomic_load(&t->has_failed);
+    }
     uint32_t adler = 1;
     for (uint32_t i = 0; i < t->count; ++i) {
         adler = pag_adler_join(adler, t->all[i].adler, t->all[i].rows * line);
     }
-    return pool != NULL && !atomic_load(&t->has_failed) && pag_is_whole(adler, t->all[t->count - 1U].said);
+    return pag_is_whole(adler, t->all[t->count - 1U].said);
 }
 
 /*
@@ -491,14 +510,18 @@ static bool read_at_once(job *j, uint32_t asked) {
     if (t.count < 2U || t.count > j->size / PAG_CHUNK_HEAD || asked == 1U || t.count > j->memory / sizeof *t.all) {
         return false;
     }
-    t.all = calloc(t.count, sizeof *t.all);
+    t.needed = (j->enough < j->head.height) ? (j->enough - 1U) / j->head.piece_rows + 1U : t.count;
+    const uint32_t known = t.needed + (t.needed < t.count ? 1U : 0U); /* the next one says where the last one ends */
+    t.all = calloc(known, sizeof *t.all);
     bool is_fine = t.all != NULL;
     uint32_t first = 0;
-    for (uint32_t i = 0; is_fine && i < t.count; ++i) {
+    for (uint32_t i = 0; is_fine && i < known; ++i) {
         is_fine = find_stretch(j, &t.all[i], i, t.count, first);
         first += t.all[i].rows;
+        t.all[i].is_passed = first <= j->above;
+        j->given = t.all[i].is_passed ? first : j->given;
     }
-    is_fine = is_fine && find_chunks(j, t.all, t.count) && read_stretches(&t, asked);
+    is_fine = is_fine && find_chunks(j, t.all, known) && read_stretches(&t, asked);
     free(t.all);
     return is_fine;
 }
@@ -560,6 +583,7 @@ static pagella_status begin(job *j, const uint8_t *file, size_t size, pagella_la
     }
     *j = (job){.file = file, .size = size};
     const pagella_status status = pag_read_head(file, size, &j->head);
+    j->enough = j->head.height;
     if (status != PAGELLA_OK) {
         return status;
     }
@@ -587,6 +611,7 @@ pagella_status pag_read_stream(const pag_head *head, const uint8_t *data, size_t
                                pagella_layout layout, uint8_t *pixels, size_t stride) {
     job j = {.file = data, .size = size, .is_stream = true, .head = *head, .pixels = pixels, .stride = stride};
     set_limit(&j, options);
+    j.enough = head->height;
     if (!pag_form_make(&j.form, &j.head, layout)) {
         return PAGELLA_UNSUPPORTED;
     }
@@ -616,8 +641,14 @@ static pagella_status read_pixels(job *j, const pagella_options *options, uint8_
             return PAGELLA_NO_MEMORY;
         }
         j->memory -= (size_t)rows * stride;
+        j->given = (j->above != 0U) ? 0U : j->given; /* what was passed may have been the wrong rows */
     }
     pagella_status status = read_in_order(j);
+    if (status != PAGELLA_OK && j->enough < j->head.height) { /* the rest may still show that the part is right */
+        j->enough = j->head.height;
+        j->given = 0;
+        status = read_in_order(j);
+    }
     if (j->sink != NULL) {
         if (status == PAGELLA_OK && j->head.is_interlaced && !give_rows(j, 0, j->head.height, j->pixels)) {
             status = PAGELLA_SINK_FAILED;
@@ -678,6 +709,50 @@ pagella_status pagella_read_rows(const uint8_t *file, size_t size, const pagella
     }
     j.sink = sink;
     return read_pixels(&j, options, NULL, (size_t)stride);
+}
+
+/* Where the rows of a part go. */
+typedef struct part {
+    pagella_rectangle place;
+    uint8_t *pixels;
+    size_t stride;
+    uint32_t bytes; /* of a pixel */
+} part;
+
+static bool take_part(void *context, uint32_t first_row, uint32_t rows, const uint8_t *pixels, size_t stride) {
+    const part *p = context;
+    const pagella_rectangle *r = &p->place;
+    for (uint32_t y = (first_row < r->top) ? r->top : first_row; y < first_row + rows && y - r->top < r->height; ++y) {
+        const uint8_t *from = pixels + (y - first_row) * stride + (size_t)r->left * p->bytes;
+        memcpy(p->pixels + (y - r->top) * p->stride, from, (size_t)r->width * p->bytes);
+    }
+    return true;
+}
+
+pagella_status pagella_read_part(const uint8_t *file, size_t size, const pagella_options *options,
+                                 pagella_layout layout, pagella_rectangle place, uint8_t *pixels, size_t stride) {
+    job j;
+    uint64_t row = 0;
+    const pagella_status status = (pixels != NULL) ? begin(&j, file, size, layout, &row) : PAGELLA_BAD_ARGUMENT;
+    if (status != PAGELLA_OK) {
+        return status;
+    }
+    const uint32_t width = j.head.width;
+    const uint32_t height = j.head.height;
+    if (place.width == 0U || place.height == 0U || place.width > width || place.height > height ||
+        place.left > width - place.width || place.top > height - place.height ||
+        stride / j.form.to_bytes < place.width) {
+        return PAGELLA_BAD_ARGUMENT;
+    }
+    if (place.width == width && place.height == height) {
+        return read_pixels(&j, options, pixels, stride);
+    }
+    part p = {.place = place, .pixels = pixels, .stride = stride, .bytes = j.form.to_bytes};
+    const pagella_rows_sink sink = {take_part, &p};
+    j.sink = &sink;
+    j.above = place.top;
+    j.enough = place.top + place.height;
+    return read_pixels(&j, options, NULL, (size_t)row);
 }
 
 void pagella_free(void *memory) {

@@ -26,6 +26,7 @@ typedef struct pag_feed {
     const uint8_t *from; /* what is left of the last chunk */
     uint32_t left;
     uint32_t sum, said; /* its checksum so far, and what the file says */
+    uint32_t unproven; /* bytes that were given of a chunk whose checksum is not compared yet, or wrong */
     bool is_over; /* there is nothing more to give */
     bool is_cut; /* the file ends within a chunk, or where a chunk should begin */
     bool is_damaged; /* a checksum is wrong */
@@ -42,6 +43,12 @@ static inline size_t pag_feed_left(const pag_feed *f) {
 
 /* Goes through what is left. False when a checksum is wrong. */
 bool pag_feed_drain(pag_feed *f);
+
+/*
+ * Whether all bytes given so far, but for the last ones that are not used, come from whole chunks with the right
+ * checksum. It goes through the rest of a chunk to find out, but no further.
+ */
+bool pag_feed_prove(pag_feed *f, size_t unused);
 
 /* The chunk with pixels at a place, if there is one. length is what the file has of it. */
 bool pag_pixels_at(const uint8_t *file, size_t size, size_t at, uint32_t *length, bool *is_cut);

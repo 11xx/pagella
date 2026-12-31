@@ -10,6 +10,7 @@
 #include "check.h"
 #include "chunks.h"
 #include "pagella.h"
+#include "rows_sink.h"
 #include "sums.h"
 
 enum {
@@ -112,6 +113,10 @@ static int read_both(const bytes *b, const uint8_t *pixels, pagella_status wante
         CHECK(pagella_read(exact, b->size, &options, PAGELLA_RGB, p, LINE) == wanted);
         CHECK(wanted != PAGELLA_OK || memcmp(p, pixels, (size_t)LINE * HEIGHT) == 0);
         counts[alone] = started;
+        if (wanted == PAGELLA_OK) {
+            const pagella_info info = {.width = WIDTH, .height = HEIGHT};
+            check_parts(exact, b->size, &options, PAGELLA_RGB, &info, pixels, LINE);
+        }
     }
     CHECK(counts[1] == 0);
     free(p);
@@ -152,6 +157,38 @@ static void read_mine(const uint8_t *pixels) {
     }
     free(b.at);
     CHECK(count > 3U);
+}
+
+/* A part is there before the file is, and does not mind what is wrong below it. Above it everything has to be right. */
+static void read_parts(const uint8_t *pixels) {
+    static size_t chunks[MOST_CHUNKS];
+    bytes b = write_mine(pixels);
+    const uint32_t count = find(&b, "IDAT", chunks);
+    CHECK(count > 4U);
+    uint8_t *p = malloc((size_t)LINE * HEIGHT);
+    CHECK(p != NULL);
+    const pagella_rectangle top = {.left = 7, .top = 3, .width = 900, .height = 100};
+    const pagella_rectangle low = {.left = 7, .top = HEIGHT - 40U, .width = 900, .height = 30};
+    for (uint32_t threads = 1; threads < 5U; threads += 3U) {
+        const pagella_options options = {.threads = threads};
+        check_part(b.at, chunks[2], &options, PAGELLA_RGB, top, pixels, LINE);
+        CHECK(pagella_read_part(b.at, chunks[2], &options, PAGELLA_RGB, low, p, LINE) == PAGELLA_CUT_OFF);
+        b.at[chunks[2] + 100U] ^= 1U;
+        check_part(b.at, b.size, &options, PAGELLA_RGB, top, pixels, LINE);
+        CHECK(pagella_read_part(b.at, b.size, &options, PAGELLA_RGB, low, p, LINE) == PAGELLA_DAMAGED);
+        b.at[chunks[2] + 100U] ^= 1U;
+        check_part(b.at, b.size, &options, PAGELLA_RGB, low, pixels, LINE);
+    }
+    const pagella_rectangle wrong[] = {
+        {0, 0, 0, 1},      {0, 0, 1, 0},          {WIDTH, 0, 1, 1},      {0, HEIGHT, 1, 1},     {1, 0, WIDTH, 1},
+        {0, 1, 1, HEIGHT}, {UINT32_MAX, 0, 2, 1}, {0, UINT32_MAX, 1, 2}, {0, 0, UINT32_MAX, 1}, {0, 0, 1, UINT32_MAX}};
+    for (size_t i = 0; i < sizeof wrong / sizeof *wrong; ++i) {
+        CHECK(pagella_read_part(b.at, b.size, NULL, PAGELLA_RGB, wrong[i], p, LINE) == PAGELLA_BAD_ARGUMENT);
+    }
+    CHECK(pagella_read_part(b.at, b.size, NULL, PAGELLA_RGB, top, p, 2699) == PAGELLA_BAD_ARGUMENT);
+    CHECK(pagella_read_part(b.at, b.size, NULL, PAGELLA_RGB, top, NULL, LINE) == PAGELLA_BAD_ARGUMENT);
+    free(p);
+    free(b.at);
 }
 
 typedef struct band {
@@ -224,6 +261,7 @@ static void read_bands(const uint8_t *pixels, bool is_mine) {
 int main(void) {
     uint8_t *pixels = draw(WIDTH, HEIGHT);
     read_mine(pixels);
+    read_parts(pixels);
     read_bands(pixels, true);
     read_bands(pixels, false);
     free(pixels);

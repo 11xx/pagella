@@ -121,6 +121,7 @@ static bool look_at_stripes(void *context, uint32_t first_row, uint32_t rows, co
 
 static void run_out_of_rows(void) {
     static long_file file;
+    static uint8_t pixels[500 * 1000];
     const pagella_options options = {.threads = 3};
     const pagella_rows rows = {.read = give_stripes, .width = 1000, .height = 9000, .layout = PAGELLA_GREY};
     const pagella_rows_sink sink = {look_at_stripes, NULL};
@@ -130,6 +131,11 @@ static void run_out_of_rows(void) {
         pagella_status status = pagella_write_rows(&rows, &options, &(pagella_sink){add_bytes, &file});
         if (status == PAGELLA_OK) {
             status = pagella_read_rows(file.bytes, file.size, &options, PAGELLA_GREY, &sink);
+        }
+        if (status == PAGELLA_OK) {
+            const pagella_rectangle part = {.left = 3, .top = 6000, .width = 500, .height = 1000};
+            status = pagella_read_part(file.bytes, file.size, &options, PAGELLA_GREY, part, pixels, 500);
+            CHECK(status != PAGELLA_OK || look_at_stripes(NULL, 6000, 1000, pixels, 500));
         }
         is_over = atomic_load(&left) >= 0;
         atomic_store(&left, -1);

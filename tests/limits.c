@@ -121,6 +121,10 @@ static pagella_status read_somehow(const file *f, uint32_t way, const pagella_op
     if (way == 2U) {
         return pagella_read_rows(f->at, f->size, options, PAGELLA_RGBA, &(pagella_rows_sink){drop_rows, NULL});
     }
+    if (way == 6U) {
+        const pagella_rectangle part = {.left = 9, .top = SIDE / 3, .width = 99, .height = SIDE / 3};
+        return pagella_read_part(f->at, f->size, options, PAGELLA_RGBA, part, pixels, SIDE * 4);
+    }
     if (way == 3U) {
         pagella_extras *extras = NULL;
         const pagella_status status = pagella_read_extras(f->at, f->size, options, &extras);
@@ -189,7 +193,7 @@ int main(void) {
         write_long((i & 1U) != 0U ? PAGELLA_RGBA16 : PAGELLA_RGBA, (i & 2U) != 0U ? 3U : 1U, (i & 4U) != 0U);
     }
     read_long();
-    for (uint32_t way = 0; way < 6U; ++way) {
+    for (uint32_t way = 0; way < 7U; ++way) {
         const file f = write_file(way == 5U);
         const size_t before = atomic_load(&taken);
         uint32_t read = 0;

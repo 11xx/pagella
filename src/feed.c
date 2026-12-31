@@ -23,6 +23,7 @@ static void end_chunk(pag_feed *f) {
     f->is_damaged = f->is_damaged || (!f->is_cut && f->sum != f->said);
 #endif
     f->is_over = f->is_cut || f->is_damaged;
+    f->unproven = f->is_over ? f->unproven : 0U;
 }
 
 static void begin_chunk(pag_feed *f) {
@@ -52,6 +53,7 @@ static const uint8_t *take(pag_feed *f, size_t most, size_t *size) {
         f->sum = pag_crc(f->sum, from, *size);
         f->from += *size;
         f->left -= (uint32_t)*size;
+        f->unproven += (uint32_t)*size;
         if (f->left == 0U) {
             end_chunk(f);
         }
@@ -83,4 +85,15 @@ bool pag_feed_drain(pag_feed *f) {
         (void)take(f, PAG_FEED_ROOM, &size);
     }
     return !f->is_damaged;
+}
+
+bool pag_feed_prove(pag_feed *f, size_t unused) {
+    if (f->unproven <= unused) {
+        return true;
+    }
+    while (f->left != 0U) {
+        size_t size = 0;
+        (void)take(f, PAG_FEED_ROOM, &size);
+    }
+    return !f->is_damaged && !f->is_cut;
 }

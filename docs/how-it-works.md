@@ -47,6 +47,10 @@ The name says that the chunk is private, that readers may skip it, and that prog
 - Vector code is written once. For ARM, `vectors.h` says what the operations of x86 processors mean there, and a register of 256 bits is two of 128. ARM with the highest byte first, and all other processors, run plain C. (`cpu.h`, `vectors.h`)
 - Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a piece has more than 8 MiB of pixels, as a large one of 1 bit can have, the file is read in order, too. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
 
+### Parts
+
+`pagella_read_part` gives a rectangle. What a file says about its pieces may be wrong, and that only shows when all pieces in front have been unpacked. So this is done with all rows down to the last one of the part, on several threads in own files. Pieces that stand above the part are not turned into pixels, though, and what stands below it is not looked at. The checksums of all chunks that gave something are compared. If anything seems wrong so far, the file is read to its end, and that decides. (`read.c`, `feed.c`)
+
 ### What is forgiven
 
 Files that break a rule but leave no doubt about their pixels are read. libpng only warns of most of this, too:
