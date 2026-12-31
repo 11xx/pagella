@@ -210,11 +210,12 @@ static inline void put_block(odd *o, size_t bytes, int is_last) {
     } else {
         literals.symbols = 257U + any(30);
         distances.symbols = 1U + any(30);
-        const uint32_t some = 1U + any(any(2) != 0U ? 12 : 200);
+        const int is_bare = end == o->at && any(2) == 0U; /* its end is all that it has */
+        const uint32_t some = is_bare ? 0U : 1U + any(any(2) != 0U ? 12 : 200);
         for (uint32_t i = 0; i < some; ++i) {
             literals.length[any(any(3) == 0U ? 257 : any(2) != 0U ? literals.symbols : 20)] = 1;
         }
-        literals.length[any(2)] = 1; /* a sound filter can always be written */
+        literals.length[is_bare ? 256U : any(2)] = 1; /* a sound filter can always be written */
         literals.length[256] = 1;
         for (uint32_t i = any(any(2) != 0U ? 3 : 40); i > 0U; --i) {
             distances.length[any(distances.symbols)] = 1;

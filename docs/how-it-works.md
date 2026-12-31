@@ -97,12 +97,13 @@ The player draws on a canvas of its own with 8 or 16 bits a channel and gives th
 
 - reads random files from libpng, of all kinds of colour, depth, filter and interlacing, and compares every pixel with libpng;
 - writes random pictures of 8 and of 16 bits with one thread and with several, compares the files, and reads them with libpng and by itself;
+- reads files that follow the standards in ways that few programs write, with codes of any shape and parts that keep their promises or not, and compares pixels and verdict with libpng and zlib;
 - reads files that were broken in many ways, most of them with checksums that were made right again;
 - sends profiles and notes through files to libpng and back, and the other way round;
 - writes animations and plays them, and plays others that were put together from frames of libpng, beside a plain drawing of what the standard says;
 - writes rows from a function and gives rows to one, compares both with the ways through memory, and lets each call fail;
 - reads large files of libpng on several threads and in order, whole and broken, and compares the pixels;
-- lets each request for memory fail in turn.
+- lets each request for memory fail in turn, and counts what reading takes against its limit.
 
 All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read on several threads are the same as in order.
 

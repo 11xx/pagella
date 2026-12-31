@@ -50,7 +50,10 @@ $(OUT)/tests/%: tests/%.c $(LIBRARY) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(FLAGS) $< $(LIBRARY) -o $@ -lpng -lz -lm
 
-# The same test, of a library that reads small files and blank ones on several threads, too.
+# These are with a library that reads small files and blank ones on several threads, too.
+$(OUT)/tests/odd: tests/odd.c $(wildcard tests/*.h src/*.c src/*.h) Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) -DPAG_SMALL_ZONES tests/odd.c $(wildcard src/*.c) -o $@ -lpng -lz -lm
 $(OUT)/tests/small_zones: tests/zones.c $(wildcard src/*.c src/*.h) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(FLAGS) -DPAG_SMALL_ZONES tests/zones.c $(wildcard src/*.c) -o $@ -lpng -lz -lm
@@ -81,8 +84,9 @@ ROWS_COUNT ?= 60
 MOVING_COUNT ?= 300
 LEFTOVERS_COUNT ?= 600
 ZONES_COUNT ?= 24
+ODD_COUNT ?= 500
 # The linker of macOS cannot put itself between a program and malloc, or what starts threads.
-TESTS = kinds random damage calls extras deep rows moving leftovers traps zones small_zones \
+TESTS = kinds random damage calls extras deep rows moving leftovers traps odd zones small_zones \
     $(if $(filter Darwin,$(shell uname)),,no_memory limits pieces)
 test: $(TESTS:%=$(OUT)/%.txt)
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
@@ -93,6 +97,7 @@ $(OUT)/deep.txt: RUN = $(FIRST) $(DEEP_COUNT)
 $(OUT)/rows.txt: RUN = $(FIRST) $(ROWS_COUNT)
 $(OUT)/moving.txt: RUN = $(FIRST) $(MOVING_COUNT)
 $(OUT)/leftovers.txt: RUN = $(FIRST) $(LEFTOVERS_COUNT)
+$(OUT)/odd.txt: RUN = $(FIRST) $(ODD_COUNT)
 $(OUT)/zones.txt $(OUT)/small_zones.txt: RUN = $(FIRST) $(ZONES_COUNT)
 $(OUT)/%.txt: $(OUT)/tests/% always
 	@$(RUNNER) $< $(RUN) > $@.part || { cat $@.part; exit 1; }
