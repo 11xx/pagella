@@ -7,6 +7,7 @@
 #include "little.h"
 #include "prefix_code.h"
 #include "steps.h"
+#include "thorough.h"
 
 enum {
     STORED = 65535,
@@ -25,16 +26,18 @@ typedef struct bit_out {
 } bit_out;
 
 struct pag_deflate {
-    pag_steps *steps;
+    pag_steps *steps; /* or null, and then the next one is there */
+    pag_thorough *thorough;
     pag_prefix_code literal[FIXED_SYMBOLS];
     pag_prefix_code distance[PAG_DISTANCE_SYMBOLS];
 };
 
-pag_deflate *pag_deflate_new(size_t most) {
+pag_deflate *pag_deflate_new(size_t most, bool is_thorough) {
     pag_deflate *d = malloc(sizeof *d);
     if (d != NULL) {
-        d->steps = pag_steps_new(most);
-        if (d->steps == NULL) {
+        d->steps = is_thorough ? NULL : pag_steps_new(most);
+        d->thorough = is_thorough ? pag_thorough_new() : NULL;
+        if (d->steps == NULL && d->thorough == NULL) {
             free(d);
             return NULL;
         }
@@ -45,13 +48,14 @@ pag_deflate *pag_deflate_new(size_t most) {
 void pag_deflate_free(pag_deflate *d) {
     if (d != NULL) {
         pag_steps_free(d->steps);
+        pag_thorough_free(d->thorough);
         free(d);
     }
 }
 
 size_t pag_deflate_bound(size_t size) {
-    /* A block is stored when its codes would take more. The smallest ones but the last take some 32 KiB. */
-    return size + (size / 8192U + 2U) * 8U + 64U;
+    /* A block is stored when its codes would take more. The smallest ones but the last have 1500 bytes. */
+    return size + (size / 1024U + 2U) * 8U + 64U;
 }
 
 static inline void put(bit_out *o, uint64_t bits, uint32_t count) {
@@ -275,7 +279,7 @@ static PAG_AVX2 void write_steps_avx2(const pag_deflate *d, const pag_block *b, 
 #endif
 
 static void write_block(pag_deflate *d, bit_out *o, const uint8_t *data, size_t size, bool is_last) {
-    const pag_block *b = pag_steps_block(d->steps);
+    const pag_block *b = (d->thorough != NULL) ? pag_thorough_block(d->thorough) : pag_steps_block(d->steps);
     choose_lengths(b->literal_freq, PAG_LITERAL_SYMBOLS, MOST_LITERAL_BITS, d->literal);
     choose_lengths(b->distance_freq, PAG_DISTANCE_SYMBOLS, MOST_DISTANCE_BITS, d->distance);
     d->literal[FIXED_SYMBOLS - 2].len = 0;
@@ -307,9 +311,14 @@ static void write_block(pag_deflate *d, bit_out *o, const uint8_t *data, size_t 
 
 size_t pag_deflate_piece(pag_deflate *d, const pag_lines *lines, bool is_last, uint8_t *out) {
     bit_out o = {.to = out};
-    pag_steps_begin(d->steps, lines);
+    if (d->thorough != NULL) {
+        pag_thorough_begin(d->thorough, lines);
+    } else {
+        pag_steps_begin(d->steps, lines);
+    }
     for (size_t start = 0; start < lines->size;) {
-        const size_t end = pag_steps_find(d->steps, start);
+        const size_t end =
+            (d->thorough != NULL) ? pag_thorough_find(d->thorough, start) : pag_steps_find(d->steps, start);
         write_block(d, &o, lines->bytes + start, end - start, is_last && end == lines->size);
         start = end;
     }

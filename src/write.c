@@ -15,6 +15,7 @@ enum {
 static pagella_status write_all(const pagella_options *options, pag_pieces *p) {
     const pagella_extras *extras = (options != NULL) ? options->extras : NULL;
     p->threads = (options != NULL) ? options->threads : 0U;
+    p->is_thorough = options != NULL && options->is_read_often;
     pag_buffer chunks = {0};
     pag_buffer head = {0};
     pagella_status status = PAGELLA_NO_MEMORY;

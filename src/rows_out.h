@@ -59,13 +59,20 @@ void pag_plan_drop_list(pag_plan *plan, pag_profile profile);
 bool pag_plan_add_colour(pag_plan *plan, uint32_t colour);
 void pag_plan_use(pag_plan *plan, uint32_t width, pag_kind kind);
 
+/* How filters are chosen. */
+typedef enum pag_way {
+    PAG_QUICK_FILTERS = 0,
+    PAG_NO_FILTERS,
+    PAG_ALIKE_FILTERS, /* each row gets the one that leaves the fewest different pairs of bytes */
+} pag_way;
+
 /*
  * Turns rows into those of the file, each behind the byte of its filter. The first one is filtered as if nothing were
  * above it. lines have 64 bytes to spare behind, and room is as large as the function behind this one says. False when
  * a pixel has a colour that the plan has not seen.
  */
-bool pag_rows_filter(const pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
-                     uint8_t *room);
+bool pag_rows_filter(const pag_plan *plan, pag_way way, const uint8_t *pixels, size_t stride, uint32_t count,
+                     uint8_t *lines, uint8_t *room);
 size_t pag_rows_room(const pag_plan *plan);
 
 #endif

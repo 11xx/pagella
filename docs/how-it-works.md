@@ -14,6 +14,14 @@ A piece that is done before the ones in front of it is copied and waits. No thre
 
 Rows from a function take the same way: one thread after another asks for the rows of the next piece and then codes them. The kind of the file has to be known before the first pixel is written, though. Pictures of up to 8 MiB are therefore looked at whole. For longer ones only the layout counts, and the colours that the caller names. (`write.c`)
 
+### For files that are read often
+
+With `is_read_often` the same steps take their time:
+
+- Pieces have a megabyte. Each is coded twice, without filters and with the filter for each row that leaves the fewest different pairs of bytes, and the shorter one counts. (`pieces_out.c`)
+- Copies are looked for at every byte and in up to 32 places. The cheapest way is found for 128 KiB at once, three times, each time with prices from the way before. (`thorough.c`)
+- Parts of 1,500 symbols become a block together as long as that saves something, so blocks end where the bytes change their nature. (`thorough.c`)
+
 ## The chunk `piEC`
 
 It stands before the pixels and holds one number of 32 bits, the most significant byte first: how many rows each piece has, but for the last one, which may have fewer. It promises that

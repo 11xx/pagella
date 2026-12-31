@@ -204,9 +204,10 @@ int main(void) {
         uint8_t *file = NULL;
         size_t size = 0;
         atomic_store(&left, -1);
-        CHECK(pagella_write(&picture, NULL, &file, &size) == PAGELLA_OK);
+        const bool is_read_often = kind == 2;
+        CHECK(pagella_write(&picture, &(pagella_options){.is_read_often = is_read_often}, &file, &size) == PAGELLA_OK);
         for (uint32_t threads = 1; threads <= 4U; threads += 3U) {
-            const pagella_options options = {.threads = threads};
+            const pagella_options options = {.threads = threads, .is_read_often = is_read_often};
             int n = 0;
             for (;; ++n) {
                 uint8_t *other = NULL;

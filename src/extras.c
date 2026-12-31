@@ -136,7 +136,7 @@ static size_t write_all_numbers(const pagella_extras *e, uint8_t *to) {
 
 /* Compresses a profile into a chunk. */
 static bool write_profile(const uint8_t *profile, size_t size, pag_buffer *to) {
-    pag_deflate *coder = pag_deflate_new(size);
+    pag_deflate *coder = pag_deflate_new(size, false);
     uint8_t *copy = calloc(size + 2U * PAG_DEFLATE_AROUND, 1);
     uint8_t *chunk = malloc(NUMBERS_ROOM + pag_deflate_bound(size));
     bool is_fine = coder != NULL && copy != NULL && chunk != NULL;

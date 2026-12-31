@@ -12,6 +12,7 @@ typedef struct pag_pieces {
     size_t stride;
     const pagella_rows *source;
     uint32_t threads; /* as the caller asked */
+    bool is_thorough; /* takes its time for the smallest size */
     bool is_later_frame; /* of an animation, whose chunks have another name and numbers */
     uint32_t number; /* of the first one of them */
     pagella_sink sink;

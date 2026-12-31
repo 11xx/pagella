@@ -23,6 +23,7 @@ typedef struct drawn {
     uint32_t next, calls, most_calls; /* it fails after so many, but for 0 */
     const uint8_t *set; /* pixels to choose from, or null for slopes with noise */
     uint32_t set_count;
+    bool is_read_often;
 } drawn;
 
 static bool draw_rows(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
@@ -81,7 +82,8 @@ static pagella_status write_drawn(drawn *d, uint32_t threads, bytes *b) {
     d->next = d->calls = 0;
     d->rows.read = draw_rows;
     d->rows.context = d;
-    return pagella_write_rows(&d->rows, &(pagella_options){.threads = threads}, &(pagella_sink){add_bytes, b});
+    const pagella_options options = {.threads = threads, .is_read_often = d->is_read_often};
+    return pagella_write_rows(&d->rows, &options, &(pagella_sink){add_bytes, b});
 }
 
 /* Every call may be the one that fails, and then nothing is asked for again. */
@@ -99,7 +101,7 @@ static void fail_somewhere(drawn *d, uint32_t sink_calls) {
 
 static uint64_t go_through(uint64_t sum) {
     enum { SET = 300 };
-    drawn d = {.rows = {.layout = (pagella_layout)any(LAYOUTS)}};
+    drawn d = {.rows = {.layout = (pagella_layout)any(LAYOUTS)}, .is_read_often = any(4) == 0U};
     const uint32_t bytes_each = bytes_of(d.rows.layout);
     const uint32_t is_long = any(3) == 0U;
     d.rows.width = 1U + any(is_long != 0U ? 2500 : 200);
@@ -142,7 +144,8 @@ static uint64_t go_through(uint64_t sum) {
             .pixels = pixels, .stride = stride, .width = w, .height = h, .layout = d.rows.layout};
         uint8_t *file = NULL;
         size_t size = 0;
-        CHECK(pagella_write(&picture, NULL, &file, &size) == PAGELLA_OK);
+        const pagella_options options = {.is_read_often = d.is_read_often};
+        CHECK(pagella_write(&picture, &options, &file, &size) == PAGELLA_OK);
         CHECK(size == a.size && memcmp(file, a.at, size) == 0);
         pagella_free(file);
     }

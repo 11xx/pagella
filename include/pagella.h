@@ -107,6 +107,8 @@ typedef struct pagella_options {
     /* Most bytes that reading may take beside file and pixels. 0 stands for 256 MiB and 16 bytes for each pixel. */
     size_t memory;
     const pagella_extras *extras; /* for writing, or null. What breaks the rules of PNG is a bad argument. */
+    /* For files that are written once and read by many: smaller, for many times the time of writing. */
+    bool is_read_often;
 } pagella_options;
 
 /*

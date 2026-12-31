@@ -172,8 +172,10 @@ static uint64_t go_through(uint64_t sum) {
     uint8_t *other = NULL;
     size_t size = 0;
     size_t other_size = 0;
-    CHECK(pagella_write(&picture, &(pagella_options){1, 0, &extras}, &file, &size) == PAGELLA_OK);
-    CHECK(pagella_write(&picture, &(pagella_options){2U + any(6), 0, &extras}, &other, &other_size) == PAGELLA_OK);
+    pagella_options how = {.threads = 1, .extras = &extras, .is_read_often = any(3) == 0U};
+    CHECK(pagella_write(&picture, &how, &file, &size) == PAGELLA_OK);
+    how.threads = 2U + any(6);
+    CHECK(pagella_write(&picture, &how, &other, &other_size) == PAGELLA_OK);
     CHECK(size == other_size && memcmp(file, other, size) == 0);
     pagella_free(other);
     for (size_t i = 0; i < size; ++i) {

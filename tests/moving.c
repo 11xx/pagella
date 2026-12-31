@@ -154,8 +154,9 @@ static uint64_t write_and_play(uint32_t n, const char *folder, uint64_t sum) {
         s.has_alpha != 0U ? (any(2) != 0U ? PAGELLA_RGBA : PAGELLA_BGRA) : (pagella_layout)any(PAGELLA_BGR + 1);
     const pagella_animation animation = {.width = s.w, .height = s.h, .loops = any(3)};
     pagella_animation_writer *writers[2] = {NULL, NULL};
+    const bool is_read_often = any(4) == 0U;
     for (uint32_t i = 0; i < 2U; ++i) { /* with one thread and with more */
-        const pagella_options options = {.threads = 1U + i * (1U + any(6))};
+        const pagella_options options = {.threads = 1U + i * (1U + any(6)), .is_read_often = is_read_often};
         CHECK(pagella_animation_writer_open(&animation, &options, &writers[i]) == PAGELLA_OK);
     }
     story t = {.count = 1U + any(any(2) != 0U ? 5 : MOST_FRAMES)};

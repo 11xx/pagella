@@ -12,6 +12,7 @@
 
 enum {
     PIECE_BYTES = 256 * 1024,
+    LARGE_PIECE_BYTES = 1024 * 1024, /* when size counts more than time */
     WAITING = 4, /* pieces for each thread that may be done before the ones in front of them */
     NUMBER = 4, /* bytes in front of the pixels of a later frame */
 };
@@ -106,7 +107,7 @@ static uint32_t rows_of(const job *j, uint32_t index) {
     return (index + 1U == j->count) ? j->p->height - y : j->piece_rows;
 }
 
-/* What each thread has: rows of the file, their chunk, a room, and rows of a source. Each may be read beyond its ends. */
+/* What each thread has: rows of the file, a room, one or two chunks, and rows of a source. All have spare bytes. */
 static size_t lines_room(const job *j) {
     return PAG_DEFLATE_AROUND + j->piece_rows * j->line + PAG_DEFLATE_AROUND;
 }
@@ -151,26 +152,46 @@ static size_t code_piece(job *j, uint32_t worker, uint32_t index, const pag_line
     return pag_end_chunk(chunk, p->is_later_frame ? "fdAT" : "IDAT", (size_t)(to - chunk) - PAG_CHUNK_HEAD);
 }
 
-static void piece_task(void *context, uint32_t worker, uint32_t index) {
-    job *j = context;
+/* Filters and codes rows in a way. False when a pixel has a colour that the plan has not seen. */
+static bool code_rows(job *j, uint32_t worker, uint32_t index, pag_way way, const uint8_t *pixels, uint8_t *chunk,
+                      piece *coded) {
     const pag_pieces *p = j->p;
     uint8_t *bytes = j->memory + worker * j->share + PAG_DEFLATE_AROUND;
-    uint8_t *chunk = bytes - PAG_DEFLATE_AROUND + lines_room(j);
-    uint8_t *room = chunk + coded_room(j);
-    uint8_t *given = room + pag_rows_room(p->plan);
-    if (p->source != NULL ? !read_source(j, &index, given) : !goes_on(j)) {
-        return;
-    }
+    uint8_t *room = bytes - PAG_DEFLATE_AROUND + lines_room(j);
     const uint32_t rows = rows_of(j, index);
-    const uint8_t *pixels = (p->source != NULL) ? given : p->pixels + (size_t)index * j->piece_rows * p->stride;
-    if (!pag_rows_filter(p->plan, pixels, (p->source != NULL) ? j->given : p->stride, rows, bytes, room)) {
-        fail(j, PAGELLA_BAD_ARGUMENT);
-        return;
+    if (!pag_rows_filter(p->plan, way, pixels, (p->source != NULL) ? j->given : p->stride, rows, bytes, room)) {
+        return false;
     }
     const pag_lines lines = {.bytes = bytes, .size = rows * j->line, .line = j->line, .step = p->plan->step};
     const uint32_t adler = pag_adler(1, bytes, lines.size);
     const size_t size = code_piece(j, worker, index, &lines, chunk, adler);
-    hand_over(j, index, &(piece){.bytes = chunk, .size = size, .adler = adler, .rows = rows});
+    *coded = (piece){.bytes = chunk, .size = size, .adler = adler, .rows = rows};
+    return true;
+}
+
+static void piece_task(void *context, uint32_t worker, uint32_t index) {
+    job *j = context;
+    const pag_pieces *p = j->p;
+    uint8_t *chunk = j->memory + worker * j->share + lines_room(j) + pag_rows_room(p->plan);
+    uint8_t *other = chunk + coded_room(j);
+    uint8_t *given = other + (p->is_thorough ? coded_room(j) : 0U);
+    if (p->source != NULL ? !read_source(j, &index, given) : !goes_on(j)) {
+        return;
+    }
+    const uint8_t *pixels = (p->source != NULL) ? given : p->pixels + (size_t)index * j->piece_rows * p->stride;
+    piece coded;
+    bool is_fine =
+        code_rows(j, worker, index, p->is_thorough ? PAG_NO_FILTERS : PAG_QUICK_FILTERS, pixels, chunk, &coded);
+    if (is_fine && p->is_thorough && p->plan->bits >= 8U && p->plan->kind != PAG_INDEXED) {
+        piece filtered;
+        is_fine = code_rows(j, worker, index, PAG_ALIKE_FILTERS, pixels, other, &filtered);
+        coded = (is_fine && filtered.size < coded.size) ? filtered : coded;
+    }
+    if (!is_fine) {
+        fail(j, PAGELLA_BAD_ARGUMENT);
+        return;
+    }
+    hand_over(j, index, &coded);
 }
 
 static bool give_chunk(const pag_pieces *p, uint8_t *chunk, const char *name, size_t length) {
@@ -193,7 +214,7 @@ static bool give_checksum(const job *j) {
 static pagella_status run(job *j, pag_pool *pool) {
     const pag_pieces *p = j->p;
     for (uint32_t i = 0; i < pag_pool_threads(pool); ++i) {
-        j->coders[i] = pag_deflate_new(j->piece_rows * j->line);
+        j->coders[i] = pag_deflate_new(j->piece_rows * j->line, p->is_thorough);
         if (j->coders[i] == NULL) {
             return PAGELLA_NO_MEMORY;
         }
@@ -212,14 +233,15 @@ static pagella_status run(job *j, pag_pool *pool) {
 
 pagella_status pag_pieces_write(const pag_pieces *p, uint32_t *chunks) {
     job j = {.p = p, .line = p->plan->row_bytes + 1U, .adler = 1};
-    const size_t rows = PIECE_BYTES / j.line;
+    const size_t rows = (p->is_thorough ? LARGE_PIECE_BYTES : PIECE_BYTES) / j.line;
     j.piece_rows = (rows == 0U) ? 1U : (rows < p->height) ? (uint32_t)rows : p->height;
     j.count = (p->height - 1U) / j.piece_rows + 1U;
     if (p->source != NULL) {
         const pag_shape shape = pag_shape_of(p->source->layout);
         j.given = (size_t)p->source->width * pag_shape_bytes(&shape);
     }
-    const size_t share = lines_room(&j) + coded_room(&j) + pag_rows_room(p->plan) + j.piece_rows * j.given;
+    const size_t coded = coded_room(&j) * (p->is_thorough ? 2U : 1U);
+    const size_t share = lines_room(&j) + pag_rows_room(p->plan) + coded + j.piece_rows * j.given;
     j.share = (share + 2U * PAG_DEFLATE_AROUND - 1U) & ~(size_t)(PAG_DEFLATE_AROUND - 1);
     const uint32_t threads = pag_threads_for((uint64_t)p->height * j.line, p->threads, j.count);
     j.places = threads * WAITING;

@@ -90,7 +90,7 @@ static void change_alpha(uint8_t *p, size_t pixels) {
 }
 
 /* Whether the same picture with blue first gives the same file. */
-static int writes_same(const pagella_picture *rgba, const uint8_t *file, size_t size) {
+static int writes_same(const pagella_picture *rgba, bool is_read_often, const uint8_t *file, size_t size) {
     const size_t bytes = rgba->stride * rgba->height;
     uint8_t *p = malloc(bytes);
     memcpy(p, rgba->pixels, bytes);
@@ -104,7 +104,7 @@ static int writes_same(const pagella_picture *rgba, const uint8_t *file, size_t 
     bgra.layout = PAGELLA_BGRA;
     uint8_t *other = NULL;
     size_t other_size = 0;
-    pagella_write(&bgra, &(pagella_options){.threads = 1}, &other, &other_size);
+    pagella_write(&bgra, &(pagella_options){.threads = 1, .is_read_often = is_read_often}, &other, &other_size);
     const int same = size == other_size && memcmp(file, other, size) == 0;
     pagella_free(other);
     free(p);
@@ -179,14 +179,17 @@ int main(int argc, char **argv) {
         uint8_t *file = NULL;
         uint8_t *other = NULL;
         size_t other_size = 0;
-        pagella_write(&picture, &(pagella_options){.threads = 1}, &file, &size);
-        pagella_write(&picture, &(pagella_options){.threads = 2U + any(7)}, &other, &other_size);
+        const bool is_read_often = s % 3U == 1U;
+        const uint32_t threads = 2U + any(7);
+        pagella_write(&picture, &(pagella_options){.threads = 1, .is_read_often = is_read_often}, &file, &size);
+        pagella_write(&picture, &(pagella_options){.threads = threads, .is_read_often = is_read_often}, &other,
+                      &other_size);
         if (size != other_size || memcmp(file, other, size) != 0) {
             printf("picture %u: %ux%ux%u: depends on threads\n", s, w, h, n);
             return 1;
         }
         pagella_free(other);
-        if (n == 4U && s % 4U == 0U && !writes_same(&picture, file, size)) {
+        if (n == 4U && s % 4U == 0U && !writes_same(&picture, is_read_often, file, size)) {
             printf("picture %u: %ux%ux%u: depends on the layout\n", s, w, h, n);
             return 1;
         }

@@ -26,6 +26,7 @@ static const uint8_t key[PIXEL] = {1, 254, 3, 255};
 struct pagella_animation_writer {
     pagella_animation animation;
     uint32_t threads;
+    bool is_read_often;
     pag_buffer extras; /* their chunks */
     way way;
     bool has_holes; /* some frame leaves pixels as they were */
@@ -50,7 +51,7 @@ void pagella_animation_writer_close(pagella_animation_writer *w) {
     }
 }
 
-static pagella_animation_writer *make_writer(const pagella_animation *animation, uint32_t threads) {
+static pagella_animation_writer *make_writer(const pagella_animation *animation, uint32_t threads, bool is_read_often) {
     pagella_animation_writer *w = calloc(1, sizeof *w);
     const size_t size = (size_t)animation->width * PIXEL * animation->height;
     if (w == NULL) {
@@ -58,6 +59,7 @@ static pagella_animation_writer *make_writer(const pagella_animation *animation,
     }
     w->animation = *animation;
     w->threads = threads;
+    w->is_read_often = is_read_often;
     w->now = malloc(size);
     w->before = malloc(size);
     w->part = malloc(size);
@@ -82,7 +84,8 @@ pagella_status pagella_animation_writer_open(const pagella_animation *animation,
     if (animation->height > SIZE_MAX / PIXEL / animation->width) {
         return PAGELLA_TOO_LARGE;
     }
-    pagella_animation_writer *w = make_writer(animation, (options != NULL) ? options->threads : 0U);
+    pagella_animation_writer *w =
+        make_writer(animation, (options != NULL) ? options->threads : 0U, options != NULL && options->is_read_often);
     if (w == NULL) {
         return PAGELLA_NO_MEMORY;
     }
@@ -196,6 +199,7 @@ static pagella_status code_part(pagella_animation_writer *w, const pagella_recta
         .pixels = pixels,
         .stride = stride,
         .threads = w->threads,
+        .is_thorough = w->is_read_often,
         .is_later_frame = w->frames != 0U,
         .number = w->number + 1U,
         .sink = {pag_buffer_add, to},
@@ -312,7 +316,7 @@ static pagella_status change_way(pagella_animation_writer *w, way to) {
     }
     pag_buffer file = {0};
     pagella_player *player = NULL;
-    pagella_animation_writer *other = make_writer(&w->animation, w->threads);
+    pagella_animation_writer *other = make_writer(&w->animation, w->threads, w->is_read_often);
     pagella_status status = (other != NULL) ? make_file(w, &file) : PAGELLA_NO_MEMORY;
     if (status == PAGELLA_OK) {
         other->way = to;

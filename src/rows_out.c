@@ -770,6 +770,41 @@ static inline __attribute__((always_inline)) void filter_all(const pag_plan *l, 
     }
 }
 
+/* How many pairs of bytes a filtered row has that differ from each other. */
+static uint32_t count_pairs(const uint8_t *row, size_t size) {
+    uint64_t seen[1024] = {0};
+    for (size_t i = 0; i + 1U < size; ++i) {
+        const uint32_t pair = row[i] | (uint32_t)row[i + 1U] << 8U;
+        seen[pair >> 6U] |= UINT64_C(1) << (pair & 63U);
+    }
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < 1024U; ++i) {
+        count += (uint32_t)__builtin_popcountll(seen[i]);
+    }
+    return count;
+}
+
+static inline __attribute__((always_inline)) void filter_alike(const pag_plan *l, uint32_t count, uint8_t *lines,
+                                                               uint8_t *room) {
+    const size_t size = l->row_bytes;
+    const size_t line = size + 1U;
+    uint8_t *coded = room + size + PAG_ROWS_BEHIND;
+    for (uint32_t y = count; y-- > 0U;) {
+        uint8_t *row = lines + y * line + 1U;
+        pag_filter best = PAG_NONE;
+        uint32_t least = count_pairs(row, size);
+        for (int f = PAG_SUB; f < ((y == 0U) ? PAG_UP : PAG_FILTERS); ++f) {
+            memcpy(coded, row, size);
+            filter_row((pag_filter)f, row, (y == 0U) ? row : row - line, coded, size, l->step);
+            const uint32_t pairs = count_pairs(coded, size);
+            best = (pairs < least) ? (pag_filter)f : best;
+            least = (pairs < least) ? pairs : least;
+        }
+        row[-1] = (uint8_t)best;
+        filter_in_place(best, row, y == 0U, size, l->step, room);
+    }
+}
+
 /* How many of the bytes that change do so by little, of 16. Of long pieces only some rows are looked at. */
 static inline __attribute__((always_inline)) uint32_t softness(const pag_plan *l, uint32_t count, const uint8_t *lines,
                                                                uint8_t *room) {
@@ -810,6 +845,10 @@ static inline __attribute__((always_inline)) bool filter_rows(const pag_plan *l,
 static PAG_AVX2 bool filter_rows_avx2(const pag_plan *l, uint32_t count, uint8_t *lines, uint8_t *room) {
     return filter_rows(l, count, lines, room);
 }
+
+static PAG_AVX2 void filter_alike_avx2(const pag_plan *l, uint32_t count, uint8_t *lines, uint8_t *room) {
+    filter_alike(l, count, lines, room);
+}
 #endif
 
 static bool fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_t *room) {
@@ -831,7 +870,8 @@ static bool fill_row(const pag_plan *l, const uint8_t *from, uint8_t *to, uint8_
 
 size_t pag_rows_room(const pag_plan *l) {
     const size_t row = (l->row_bytes > l->width) ? l->row_bytes : l->width;
-    return row + PAG_ROWS_BEHIND + ((l->is_deep && l->has_few_colours) ? (size_t)l->width * 4U + PAG_ROWS_BEHIND : 0U);
+    const size_t other = (l->is_deep && l->has_few_colours) ? (size_t)l->width * 4U : row;
+    return row + PAG_ROWS_BEHIND + ((other > row) ? other : row) + PAG_ROWS_BEHIND;
 }
 
 static bool fill_rows(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
@@ -845,17 +885,25 @@ static bool fill_rows(const pag_plan *l, const uint8_t *pixels, size_t stride, u
     return is_fine;
 }
 
-bool pag_rows_filter(const pag_plan *l, const uint8_t *pixels, size_t stride, uint32_t count, uint8_t *lines,
-                     uint8_t *room) {
+bool pag_rows_filter(const pag_plan *l, pag_way way, const uint8_t *pixels, size_t stride, uint32_t count,
+                     uint8_t *lines, uint8_t *room) {
     const bool is_fine = fill_rows(l, pixels, stride, count, lines, room);
-    if (l->bits < 8U || l->kind == PAG_INDEXED) { /* what is near in a list of colours says nothing */
+    /* What is near in a list of colours says nothing. */
+    if (l->bits < 8U || l->kind == PAG_INDEXED || way == PAG_NO_FILTERS) {
         return is_fine;
     }
 #if PAG_X86
-    const bool is_done =
-        pag_cpu_has_avx2() ? filter_rows_avx2(l, count, lines, room) : filter_rows(l, count, lines, room);
-#else
-    const bool is_done = filter_rows(l, count, lines, room);
+    if (pag_cpu_has_avx2()) {
+        if (way == PAG_ALIKE_FILTERS) {
+            filter_alike_avx2(l, count, lines, room);
+            return is_fine;
+        }
+        return filter_rows_avx2(l, count, lines, room) ? is_fine : fill_rows(l, pixels, stride, count, lines, room);
+    }
 #endif
-    return is_done ? is_fine : fill_rows(l, pixels, stride, count, lines, room);
+    if (way == PAG_ALIKE_FILTERS) {
+        filter_alike(l, count, lines, room);
+        return is_fine;
+    }
+    return filter_rows(l, count, lines, room) ? is_fine : fill_rows(l, pixels, stride, count, lines, room);
 }

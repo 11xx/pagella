@@ -5,10 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Memory for coding pieces of up to so many bytes; null without any. */
+/* Memory for coding pieces of up to so many bytes, quickly or for the smallest size; null without any. */
 typedef struct pag_deflate pag_deflate;
 
-pag_deflate *pag_deflate_new(size_t most);
+pag_deflate *pag_deflate_new(size_t most, bool is_thorough);
 void pag_deflate_free(pag_deflate *d);
 
 /* Room that a coded piece may need. */

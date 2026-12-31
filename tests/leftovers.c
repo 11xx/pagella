@@ -1,4 +1,4 @@
-/* leftovers first count: codes pieces while different bytes stand around them, and with memory that others have used. */
+/* leftovers first count: codes pieces while different bytes stand around them, and with memory that others used. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,12 +45,13 @@ int main(int argc, char **argv) {
     uint8_t *drawn = malloc(MOST + 2U * PAG_DEFLATE_AROUND);
     uint8_t *lines = malloc(MOST + 2U * PAG_DEFLATE_AROUND);
     uint8_t *coded[WAYS];
-    pag_deflate *coders[WAYS];
+    pag_deflate *coders[2][WAYS]; /* quick ones, and thorough ones */
     CHECK(drawn != NULL && lines != NULL);
     for (int k = 0; k < WAYS; ++k) {
         coded[k] = malloc(pag_deflate_bound(MOST));
-        coders[k] = pag_deflate_new(MOST);
-        CHECK(coded[k] != NULL && coders[k] != NULL);
+        coders[0][k] = pag_deflate_new(MOST, false);
+        coders[1][k] = pag_deflate_new(MOST, true);
+        CHECK(coded[k] != NULL && coders[0][k] != NULL && coders[1][k] != NULL);
     }
     for (uint32_t i = first; i < first + count; ++i) {
         state = i;
@@ -61,11 +62,12 @@ int main(int argc, char **argv) {
         const size_t size = rows * line;
         draw(drawn, size, line, step);
         size_t got[WAYS];
+        const uint32_t is_thorough = (i % 8U == 7U) ? 1 : 0;
         for (int k = 0; k < WAYS; ++k) { /* the last way leaves what the pattern goes on with */
             memset(lines, (k == 0) ? 0 : 255, MOST + 2U * PAG_DEFLATE_AROUND);
             memcpy(lines + PAG_DEFLATE_AROUND, drawn, size + ((k == 2) ? PAG_DEFLATE_AROUND : 0U));
             const pag_lines l = {.bytes = lines + PAG_DEFLATE_AROUND, .size = size, .line = line, .step = step};
-            got[k] = pag_deflate_piece(coders[(i + (uint32_t)k) % WAYS], &l, true, coded[k]);
+            got[k] = pag_deflate_piece(coders[is_thorough][(i + (uint32_t)k) % WAYS], &l, true, coded[k]);
         }
         for (int k = 1; k < WAYS; ++k) {
             if (got[k] != got[0] || memcmp(coded[k], coded[0], got[0]) != 0) {
@@ -74,14 +76,16 @@ int main(int argc, char **argv) {
             }
         }
         if (i % 16U == 0U) { /* memory that nobody has used */
-            pag_deflate_free(coders[i / 16U % WAYS]);
-            coders[i / 16U % WAYS] = pag_deflate_new(MOST);
-            CHECK(coders[i / 16U % WAYS] != NULL);
+            pag_deflate **old = &coders[i / 16U % 2U][i / 32U % WAYS];
+            pag_deflate_free(*old);
+            *old = pag_deflate_new(MOST, i / 16U % 2U != 0U);
+            CHECK(*old != NULL);
         }
     }
     printf("%" PRIu32 " pieces from %" PRIu32 ": what is around them does not matter\n", count, first);
     for (int k = 0; k < WAYS; ++k) {
-        pag_deflate_free(coders[k]);
+        pag_deflate_free(coders[0][k]);
+        pag_deflate_free(coders[1][k]);
         free(coded[k]);
     }
     free(lines);
