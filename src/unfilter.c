@@ -56,8 +56,8 @@ void pag_unfilter(pag_filter filter, uint8_t *row, const uint8_t *above, size_t 
     }
 }
 
-size_t pag_unfilter_room(uint32_t width) {
-    return (size_t)width * 4U * 2U + 2U; /* rows of zeros, and rows that nobody wants */
+uint64_t pag_unfilter_room(uint32_t width) {
+    return ((uint64_t)width * 4U + 1U) * 2U + PAG_ROWS_MORE; /* rows of zeros, and rows that nobody wants */
 }
 
 bool pag_can_unfilter_rows(void) {
@@ -65,21 +65,35 @@ bool pag_can_unfilter_rows(void) {
 }
 
 #if PAG_X86
-static PAG_AVX2 inline uint32_t load_pixel(const uint8_t *p, uint32_t bytes) {
-    uint32_t v = 0;
-    memcpy(&v, p, bytes);
-    return v;
+/* Where the bytes of four pixels in the caller's order come from. Without a fourth one it is zero. */
+static PAG_AVX2 __m128i order_of(const pag_move *m) {
+    uint8_t order[16];
+    for (uint32_t i = 0; i < 16U; ++i) {
+        const uint32_t k = i % 4U;
+        const uint32_t colour = (m->is_swapped && k < 3U) ? 2U - k : k;
+        const uint32_t place = (m->from_bytes >= 3U) ? colour : (k < 3U) ? 0U : 1U;
+        order[i] = (place < m->from_bytes) ? (uint8_t)(i / 4U * m->from_bytes + place) : 0x80U;
+    }
+    return _mm_loadu_si128((const __m128i *)(const void *)order);
 }
 
-/* How the bytes of four pixels become those of the caller. */
-static PAG_AVX2 inline __m128i order_of(const pag_move *m) {
-    return m->is_swapped ? _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15)
-                         : _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+/* The first bytes of the pixels, when a pixel of the caller has three. */
+static PAG_AVX2 inline __m128i order_of_three(void) {
+    return _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
+}
+
+static PAG_AVX2 inline __m128i load(const uint8_t *p) {
+    return _mm_loadu_si128((const __m128i *)(const void *)p);
+}
+
+static PAG_AVX2 inline __m256i load_two(const uint8_t *low, const uint8_t *high) {
+    return _mm256_inserti128_si256(_mm256_castsi128_si256(load(low)), load(high), 1);
 }
 
 /* The values around four pixels, one in each row, with 16 bits a byte. */
 typedef struct around {
-    __m256i left, before; /* the finished pixels of the last two steps */
+    __m256i left; /* the finished pixels of the last step, or zero where the filter does not look at them */
+    __m256i last, before; /* those of the last two steps */
     __m256i corner;
 } around;
 
@@ -87,110 +101,175 @@ typedef struct lanes {
     __m256i has_left, has_up, has_corner, is_average;
 } lanes;
 
+/* What differs between groups of rows, and is known when the code for them is made. */
+typedef struct traits {
+    uint32_t from_bytes, to_bytes;
+    bool has_average; /* some row has the third filter */
+    bool is_all_left; /* every row looks to the left */
+} traits;
+
 /*
- * One step: a pixel of each row, whose coded bytes are in coded. Without corner and up, or corner and left, the choice
- * of the fourth filter always falls on what remains, so it does for all but the average.
+ * One step: a pixel of each row. The fourth filter takes the smaller neighbour when the corner is far above both, the
+ * larger one when it is far below, and the corner in between. Without corner and up, or corner and left, the choice
+ * falls on what remains. Between left and the next one there are only five instructions in a row.
  */
-static PAG_AVX2 inline __attribute__((always_inline)) __m128i restore_step(around *a, const lanes *l, __m128i coded,
-                                                                           uint32_t above, bool has_average) {
-    const __m256i first = _mm256_castsi128_si256(_mm_cvtepu8_epi16(_mm_cvtsi32_si128((int)above)));
-    const __m256i up = _mm256_blend_epi32(_mm256_permute4x64_epi64(a->before, _MM_SHUFFLE(2, 1, 0, 0)), first, 3);
+static PAG_AVX2 inline __attribute__((always_inline)) __m256i restore_step(around *a, const lanes *l, __m256i coded,
+                                                                           __m128i above, traits t) {
+    const __m256i up = _mm256_blend_epi32(_mm256_permute4x64_epi64(a->before, _MM_SHUFFLE(2, 1, 0, 0)),
+                                          _mm256_castsi128_si256(_mm_cvtepu8_epi16(above)), 3);
     const __m256i u = _mm256_and_si256(up, l->has_up);
     const __m256i c = _mm256_and_si256(a->corner, l->has_corner);
-    const __m256i x = _mm256_and_si256(a->left, l->has_left);
-    const __m256i to_left = _mm256_sub_epi16(u, c);
-    const __m256i to_up = _mm256_sub_epi16(x, c);
-    const __m256i far_left = _mm256_abs_epi16(to_left);
-    const __m256i far_up = _mm256_abs_epi16(to_up);
-    const __m256i far_corner = _mm256_abs_epi16(_mm256_add_epi16(to_left, to_up));
-    const __m256i least = _mm256_min_epi16(_mm256_min_epi16(far_left, far_up), far_corner);
-    __m256i guess = _mm256_blendv_epi8(c, u, _mm256_cmpeq_epi16(least, far_up));
-    guess = _mm256_blendv_epi8(guess, x, _mm256_cmpeq_epi16(least, far_left));
-    if (has_average) {
-        guess = _mm256_blendv_epi8(guess, _mm256_srli_epi16(_mm256_add_epi16(x, u), 1), l->is_average);
+    const __m256i part = _mm256_sub_epi16(_mm256_add_epi16(c, _mm256_add_epi16(c, c)), u);
+    const __m256i bound = _mm256_sub_epi16(part, a->left);
+    const __m256i low = _mm256_min_epi16(a->left, u);
+    const __m256i high = _mm256_max_epi16(a->left, u);
+    __m256i guess = _mm256_blendv_epi8(low, c, _mm256_cmpgt_epi16(high, bound));
+    guess = _mm256_blendv_epi8(high, guess, _mm256_cmpgt_epi16(bound, low));
+    if (t.has_average) {
+        guess = _mm256_blendv_epi8(guess, _mm256_srli_epi16(_mm256_add_epi16(a->left, u), 1), l->is_average);
     }
-    const __m256i sum = _mm256_add_epi16(_mm256_cvtepu8_epi16(coded), guess);
+    const __m256i made = _mm256_add_epi8(coded, guess); /* the upper half of each lane stays zero */
     a->corner = up;
-    a->before = a->left;
-    a->left = _mm256_and_si256(sum, _mm256_set1_epi16(255));
-    return _mm_packus_epi16(_mm256_castsi256_si128(a->left), _mm256_extracti128_si256(a->left, 1));
+    a->before = a->last;
+    a->last = made;
+    a->left = t.is_all_left ? made : _mm256_and_si256(made, l->has_left);
+    return made;
 }
 
 typedef struct four_rows {
-    const uint8_t *from[ROWS]; /* behind the filters */
+    const uint8_t *from[ROWS];
     uint8_t *to[ROWS];
     const uint8_t *above;
 } four_rows;
 
-/* A step near an end of the rows, where not all of them have a pixel. */
-static PAG_AVX2 void restore_edge(const pag_move *m, const four_rows *r, around *a, const lanes *l, uint32_t t) {
-    uint32_t coded[ROWS] = {0};
+typedef struct orders {
+    __m256i from, to, always;
+} orders;
+
+/* Four steps, whose pixels stand where r says in each row. It reads and writes 16 bytes there. */
+static PAG_AVX2 inline __attribute__((always_inline)) void restore_steps(const four_rows *r, around *a, const lanes *l,
+                                                                         const orders *o, traits t) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i even = _mm256_shuffle_epi8(load_two(r->from[0], r->from[2]), o->from);
+    const __m256i odd = _mm256_shuffle_epi8(load_two(r->from[1], r->from[3]), o->from);
+    const __m256i first = _mm256_unpacklo_epi32(even, odd);
+    const __m256i second = _mm256_unpackhi_epi32(even, odd);
+    const __m256i coded[4] = {_mm256_unpacklo_epi8(first, zero), _mm256_unpackhi_epi8(first, zero),
+                              _mm256_unpacklo_epi8(second, zero), _mm256_unpackhi_epi8(second, zero)};
+    __m256i made[4];
+    for (uint32_t i = 0; i < 4U; ++i) {
+        int above;
+        memcpy(&above, r->above + (size_t)i * t.to_bytes, 4);
+        made[i] = restore_step(a, l, coded[i], _mm_cvtsi32_si128(above), t);
+    }
+    const __m256 early = _mm256_castsi256_ps(_mm256_or_si256(_mm256_packus_epi16(made[0], made[1]), o->always));
+    const __m256 late = _mm256_castsi256_ps(_mm256_or_si256(_mm256_packus_epi16(made[2], made[3]), o->always));
+    __m256i out[2] = {_mm256_castps_si256(_mm256_shuffle_ps(early, late, _MM_SHUFFLE(2, 0, 2, 0))),
+                      _mm256_castps_si256(_mm256_shuffle_ps(early, late, _MM_SHUFFLE(3, 1, 3, 1)))};
+    for (uint32_t k = 0; k < 2U; ++k) {
+        out[k] = (t.to_bytes == 3U) ? _mm256_shuffle_epi8(out[k], o->to) : out[k];
+        _mm_storeu_si128((__m128i *)(void *)r->to[k], _mm256_castsi256_si128(out[k]));
+        _mm_storeu_si128((__m128i *)(void *)r->to[k + 2U], _mm256_extracti128_si256(out[k], 1));
+    }
+}
+
+/* Four steps near an end of the rows, where not all of them have a pixel. The missing ones are zeros. */
+static PAG_AVX2 inline __attribute__((always_inline)) void
+restore_edge(const four_rows *r, around *a, const lanes *l, const orders *o, traits t, uint32_t width, uint32_t step) {
+    uint8_t from[ROWS][16] = {{0}};
+    uint8_t to[ROWS][16];
+    uint8_t above[16] = {0};
+    four_rows edge = {.above = above};
+    uint32_t first[ROWS]; /* pixel of each row that is there, among the four */
+    uint32_t end[ROWS];
     for (uint32_t k = 0; k < ROWS; ++k) {
-        if (t >= k * LAG && t - k * LAG < m->width) {
-            coded[k] = load_pixel(r->from[k] + (size_t)(t - k * LAG) * m->from_bytes, m->from_bytes);
+        edge.from[k] = from[k];
+        edge.to[k] = to[k];
+        const uint32_t behind = k * LAG;
+        first[k] = (behind > step) ? behind - step : 0U;
+        end[k] = (width + behind > step) ? width + behind - step : 0U;
+        end[k] = (end[k] < 4U) ? end[k] : 4U;
+        for (uint32_t i = first[k]; i < end[k]; ++i) {
+            memcpy(from[k] + (size_t)i * t.from_bytes, r->from[k] + (size_t)(step + i - behind) * t.from_bytes,
+                   t.from_bytes);
         }
     }
-    const uint32_t above = (t < m->width) ? load_pixel(r->above + (size_t)t * m->to_bytes, m->to_bytes) : 0U;
-    const __m128i v = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)coded), order_of(m));
-    __m128i made = restore_step(a, l, v, above, true);
-    made = m->is_opaque ? _mm_or_si128(made, _mm_set1_epi32((int)0xFF000000U)) : made;
-    _mm_storeu_si128((__m128i *)(void *)coded, made);
+    for (uint32_t i = 0; i < end[0]; ++i) {
+        memcpy(above + (size_t)i * t.to_bytes, r->above + (size_t)(step + i) * t.to_bytes, t.to_bytes);
+    }
+    restore_steps(&edge, a, l, o, t);
     for (uint32_t k = 0; k < ROWS; ++k) {
-        if (t >= k * LAG && t - k * LAG < m->width) {
-            memcpy(r->to[k] + (size_t)(t - k * LAG) * m->to_bytes, &coded[k], m->to_bytes);
+        for (uint32_t i = first[k]; i < end[k]; ++i) {
+            memcpy(r->to[k] + (size_t)(step + i - k * LAG) * t.to_bytes, to[k] + (size_t)i * t.to_bytes, t.to_bytes);
         }
     }
 }
 
-static PAG_AVX2 inline void store_pixel(uint8_t *to, int pixel) {
-    memcpy(to, &pixel, 4);
-}
-
-/* The steps in which each row has a pixel that is not its last, so that a byte more may be read and written. */
-static PAG_AVX2 inline __attribute__((always_inline)) void restore_middle(const four_rows *r, around *a, const lanes *l,
-                                                                          uint32_t width, __m128i order, __m128i always,
-                                                                          uint32_t from_bytes, uint32_t to_bytes,
-                                                                          bool has_average) {
-    const uint8_t *f0 = r->from[0] + (size_t)(3U * LAG) * from_bytes;
-    const uint8_t *f1 = r->from[1] + (size_t)(2U * LAG) * from_bytes;
-    const uint8_t *f2 = r->from[2] + (size_t)(1U * LAG) * from_bytes;
-    const uint8_t *f3 = r->from[3];
-    uint8_t *t0 = r->to[0] + (size_t)(3U * LAG) * to_bytes;
-    uint8_t *t1 = r->to[1] + (size_t)(2U * LAG) * to_bytes;
-    uint8_t *t2 = r->to[2] + (size_t)(1U * LAG) * to_bytes;
-    uint8_t *t3 = r->to[3];
-    const uint8_t *above = r->above + (size_t)(3U * LAG) * to_bytes;
-    around now = *a;
-    for (size_t i = 0, n = width - 1U - 3U * LAG; i < n; ++i) {
-        const size_t f = i * from_bytes;
-        const size_t t = i * to_bytes;
-        __m128i coded = _mm_cvtsi32_si128((int)load_pixel(f0 + f, 4));
-        coded = _mm_insert_epi32(coded, (int)load_pixel(f1 + f, 4), 1);
-        coded = _mm_insert_epi32(coded, (int)load_pixel(f2 + f, 4), 2);
-        coded = _mm_insert_epi32(coded, (int)load_pixel(f3 + f, 4), 3);
-        const __m128i made = _mm_or_si128(
-            restore_step(&now, l, _mm_shuffle_epi8(coded, order), load_pixel(above + t, 4), has_average), always);
-        store_pixel(t0 + t, _mm_cvtsi128_si32(made));
-        store_pixel(t1 + t, _mm_extract_epi32(made, 1));
-        store_pixel(t2 + t, _mm_extract_epi32(made, 2));
-        store_pixel(t3 + t, _mm_extract_epi32(made, 3));
+static PAG_AVX2 inline __attribute__((always_inline)) void restore_four_as(const pag_move *m, const four_rows *r,
+                                                                           const lanes *l, traits t) {
+    enum { LEAD = (ROWS - 1) * LAG };
+    const orders o = {
+        .from = _mm256_broadcastsi128_si256(order_of(m)),
+        .to = _mm256_broadcastsi128_si256(order_of_three()),
+        .always = _mm256_set1_epi32(m->is_opaque ? (int)0xFF000000U : 0),
+    };
+    const uint32_t width = m->width;
+    around a = {_mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256()};
+    uint32_t step = 0;
+    for (; step < LEAD; step += 4U) {
+        restore_edge(r, &a, l, &o, t, width, step);
     }
-    *a = now;
+    for (; step + 6U <= width; step += 4U) { /* up to two pixels more than four are touched */
+        four_rows now = {.above = r->above + (size_t)step * t.to_bytes};
+        for (uint32_t k = 0; k < ROWS; ++k) {
+            now.from[k] = r->from[k] + (size_t)(step - k * LAG) * t.from_bytes;
+            now.to[k] = r->to[k] + (size_t)(step - k * LAG) * t.to_bytes;
+        }
+        restore_steps(&now, &a, l, &o, t);
+    }
+    for (; step < width + LEAD; step += 4U) {
+        restore_edge(r, &a, l, &o, t, width, step);
+    }
 }
 
-static PAG_AVX2 void restore_four(const pag_move *m, const four_rows *r) {
+typedef void (*restore)(const pag_move *m, const four_rows *r, const lanes *l);
+
+#define RESTORE(NAME, FROM, TO, AVERAGE, LEFT)                                                                         \
+    static PAG_AVX2 void NAME(const pag_move *m, const four_rows *r, const lanes *l) {                                 \
+        restore_four_as(m, r, l, (traits){FROM, TO, AVERAGE, LEFT});                                                   \
+    }
+#define RESTORES(FROM, TO)                                                                                             \
+    RESTORE(restore_##FROM##_##TO, FROM, TO, false, false)                                                             \
+    RESTORE(restore_##FROM##_##TO##_left, FROM, TO, false, true)                                                       \
+    RESTORE(restore_##FROM##_##TO##_any, FROM, TO, true, false)
+#define THEM(FROM, TO) {restore_##FROM##_##TO, restore_##FROM##_##TO##_left, restore_##FROM##_##TO##_any}
+RESTORES(1, 3)
+RESTORES(1, 4)
+RESTORES(2, 3)
+RESTORES(2, 4)
+RESTORES(3, 3)
+RESTORES(3, 4)
+RESTORES(4, 3)
+RESTORES(4, 4)
+static const restore restores[4][2][3] = {
+    {THEM(1, 3), THEM(1, 4)}, {THEM(2, 3), THEM(2, 4)}, {THEM(3, 3), THEM(3, 4)}, {THEM(4, 3), THEM(4, 4)}};
+
+/* filters are those of the rows. */
+static PAG_AVX2 void restore_four(const pag_move *m, const four_rows *r, const uint8_t *filters) {
     uint64_t left[ROWS];
     uint64_t up[ROWS];
     uint64_t corner[ROWS];
     uint64_t average[ROWS];
     bool has_average = false;
+    bool is_all_left = true;
     for (int k = 0; k < ROWS; ++k) {
-        const uint8_t filter = r->from[k][-1];
+        const uint8_t filter = filters[k];
         average[k] = (filter == PAG_AVERAGE) ? UINT64_MAX : 0U;
         corner[k] = (filter == PAG_PAETH) ? UINT64_MAX : 0U;
         left[k] = average[k] | corner[k] | ((filter == PAG_SUB) ? UINT64_MAX : 0U);
         up[k] = average[k] | corner[k] | ((filter == PAG_UP) ? UINT64_MAX : 0U);
         has_average = has_average || filter == PAG_AVERAGE;
+        is_all_left = is_all_left && left[k] != 0U;
     }
     const lanes l = {
         .has_left = _mm256_loadu_si256((const __m256i *)(const void *)left),
@@ -198,83 +277,98 @@ static PAG_AVX2 void restore_four(const pag_move *m, const four_rows *r) {
         .has_corner = _mm256_loadu_si256((const __m256i *)(const void *)corner),
         .is_average = _mm256_loadu_si256((const __m256i *)(const void *)average),
     };
-    around a = {_mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256()};
-    const uint32_t lead = (ROWS - 1U) * LAG;
-    uint32_t t = 0;
-    for (; t < lead; ++t) {
-        restore_edge(m, r, &a, &l, t);
-    }
-    if (m->width > lead + 1U) {
-        const __m128i order = order_of(m);
-        const __m128i always = _mm_set1_epi32(m->is_opaque ? (int)0xFF000000U : 0);
-#define MIDDLE(FROM, TO, AVERAGE) restore_middle(r, &a, &l, m->width, order, always, FROM, TO, AVERAGE)
-        if (m->from_bytes == 3U) {
-            if (m->to_bytes == 3U) {
-                has_average ? MIDDLE(3, 3, true) : MIDDLE(3, 3, false);
-            } else {
-                has_average ? MIDDLE(3, 4, true) : MIDDLE(3, 4, false);
-            }
-        } else if (m->to_bytes == 3U) {
-            MIDDLE(4, 3, true);
-        } else {
-            has_average ? MIDDLE(4, 4, true) : MIDDLE(4, 4, false);
-        }
-        t = m->width - 1U;
-    }
-    for (; t < m->width + lead; ++t) {
-        restore_edge(m, r, &a, &l, t);
-    }
+    restores[m->from_bytes - 1U][m->to_bytes - 3U][has_average ? 2 : is_all_left ? 1 : 0](m, r, &l);
 }
 
-/* Moves a row that is not filtered, or leaves the fourth byte of one that is for later. */
-static PAG_AVX2 void move_row(const pag_move *m, const uint8_t *from, uint8_t *to, bool is_opaque) {
-    const uint32_t fb = m->from_bytes;
-    const uint32_t tb = m->to_bytes;
+/* Four pixels of a caller with three bytes each, as if there were four. */
+static PAG_AVX2 inline __m128i order_of_above(const pag_move *m) {
+    return (m->to_bytes == 3U) ? _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1)
+                               : _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+}
+
+/* Up to four pixels of a row with one of the first three filters. left is the one before, four times. */
+static PAG_AVX2 void restore_few(const pag_move *m, pag_filter filter, const uint8_t *from, const uint8_t *above,
+                                 uint8_t *to, uint32_t count, __m128i left) {
+    uint8_t few[2][16] = {{0}};
+    memcpy(few[0], from, (size_t)count * m->from_bytes);
+    memcpy(few[1], above, (size_t)count * m->to_bytes);
+    __m128i v = _mm_shuffle_epi8(load(few[0]), order_of(m));
+    if (filter == PAG_UP) {
+        v = _mm_add_epi8(v, _mm_shuffle_epi8(load(few[1]), order_of_above(m)));
+    } else if (filter == PAG_SUB) {
+        v = _mm_add_epi8(v, _mm_slli_si128(v, 4));
+        v = _mm_add_epi8(_mm_add_epi8(v, _mm_slli_si128(v, 8)), left);
+    }
+    v = _mm_or_si128(v, _mm_set1_epi32(m->is_opaque ? (int)0xFF000000U : 0));
+    v = (m->to_bytes == 3U) ? _mm_shuffle_epi8(v, order_of_three()) : v;
+    _mm_storeu_si128((__m128i *)(void *)few[0], v);
+    memcpy(to, few[0], (size_t)count * m->to_bytes);
+}
+
+/* The pixels of such a row in eights and fours, up to one or two before the end. Returns how many. */
+static PAG_AVX2 uint32_t add_left(const pag_move *m, const uint8_t *from, uint8_t *to, __m128i *left) {
+    const __m128i order = order_of(m);
+    const __m128i always = _mm_set1_epi32(m->is_opaque ? (int)0xFF000000U : 0);
     uint32_t x = 0;
-    if (fb == tb && !m->is_swapped && (tb == 3U || !m->is_opaque)) {
-        memcpy(to, from, (size_t)m->width * tb);
+    for (; x + 6U <= m->width; x += 4U) {
+        __m128i v = _mm_shuffle_epi8(load(from + (size_t)x * m->from_bytes), order);
+        v = _mm_add_epi8(v, _mm_slli_si128(v, 4));
+        v = _mm_add_epi8(_mm_add_epi8(v, _mm_slli_si128(v, 8)), *left);
+        *left = _mm_shuffle_epi32(v, _MM_SHUFFLE(3, 3, 3, 3));
+        v = _mm_or_si128(v, always);
+        v = (m->to_bytes == 3U) ? _mm_shuffle_epi8(v, order_of_three()) : v;
+        _mm_storeu_si128((__m128i *)(void *)(to + (size_t)x * m->to_bytes), v);
+    }
+    return x;
+}
+
+static PAG_AVX2 inline __attribute__((always_inline)) uint32_t add_above(const pag_move *m, const uint8_t *from,
+                                                                         const uint8_t *above, uint8_t *to,
+                                                                         bool is_up) {
+    const __m256i order = _mm256_broadcastsi128_si256(order_of(m));
+    const __m256i order_above = _mm256_broadcastsi128_si256(order_of_above(m));
+    const __m256i always = _mm256_set1_epi32(m->is_opaque ? (int)0xFF000000U : 0);
+    const size_t f = (size_t)m->from_bytes * 4U;
+    const size_t t = (size_t)m->to_bytes * 4U;
+    uint32_t x = 0;
+    for (; x + 10U <= m->width; x += 8U, from += 2U * f, above += 2U * t, to += 2U * t) {
+        __m256i v = _mm256_shuffle_epi8(load_two(from, from + f), order);
+        if (is_up) {
+            v = _mm256_add_epi8(v, _mm256_shuffle_epi8(load_two(above, above + t), order_above));
+        }
+        v = _mm256_or_si256(v, always);
+        if (m->to_bytes == 3U) {
+            v = _mm256_shuffle_epi8(v, _mm256_broadcastsi128_si256(order_of_three()));
+            _mm_storeu_si128((__m128i *)(void *)to, _mm256_castsi256_si128(v));
+            _mm_storeu_si128((__m128i *)(void *)(to + t), _mm256_extracti128_si256(v, 1));
+        } else {
+            _mm256_storeu_si256((__m256i *)(void *)to, v);
+        }
+    }
+    return x;
+}
+
+/* A row whose filter is one of the first three, which needs no other row at the same time. */
+static PAG_AVX2 void restore_one(const pag_move *m, pag_filter filter, const uint8_t *from, const uint8_t *above,
+                                 uint8_t *to) {
+    if (filter == PAG_NONE && m->from_bytes == m->to_bytes && !m->is_swapped && (m->to_bytes == 3U || !m->is_opaque)) {
+        memcpy(to, from, (size_t)m->width * m->to_bytes);
         return;
     }
-    if (tb == 4U) {
-        const int8_t f = (int8_t)fb;
-        const __m256i pixels = _mm256_setr_epi8(
-            0, 1, 2, 3, f, (int8_t)(f + 1), (int8_t)(f + 2), (int8_t)(f + 3), (int8_t)(2 * f), (int8_t)(2 * f + 1),
-            (int8_t)(2 * f + 2), (int8_t)(2 * f + 3), (int8_t)(3 * f), (int8_t)(3 * f + 1), (int8_t)(3 * f + 2),
-            (int8_t)(3 * f + 3), 0, 1, 2, 3, f, (int8_t)(f + 1), (int8_t)(f + 2), (int8_t)(f + 3), (int8_t)(2 * f),
-            (int8_t)(2 * f + 1), (int8_t)(2 * f + 2), (int8_t)(2 * f + 3), (int8_t)(3 * f), (int8_t)(3 * f + 1),
-            (int8_t)(3 * f + 2), (int8_t)(3 * f + 3));
-        const __m256i order = _mm256_shuffle_epi8(pixels, _mm256_broadcastsi128_si256(order_of(m)));
-        const __m256i keep = _mm256_set1_epi32(m->is_opaque ? 0x00FFFFFF : -1);
-        const __m256i always = _mm256_set1_epi32(is_opaque ? (int)0xFF000000U : 0);
-        for (; x + 10U <= m->width; x += 8U) {
-            const uint8_t *p = from + (size_t)x * fb;
-            const __m256i v =
-                _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)(const void *)p)),
-                                        _mm_loadu_si128((const __m128i *)(const void *)(p + (size_t)4U * fb)), 1);
-            const __m256i moved = _mm256_and_si256(_mm256_shuffle_epi8(v, order), keep);
-            _mm256_storeu_si256((__m256i *)(void *)(to + (size_t)x * 4U), _mm256_or_si256(moved, always));
+    __m128i left = _mm_setzero_si128();
+    uint32_t x = (filter == PAG_SUB)  ? add_left(m, from, to, &left)
+                 : (filter == PAG_UP) ? add_above(m, from, above, to, true)
+                                      : add_above(m, from, above, to, false);
+    while (x < m->width) {
+        const uint32_t count = (m->width - x < 4U) ? m->width - x : 4U;
+        restore_few(m, filter, from + (size_t)x * m->from_bytes, above + (size_t)x * m->to_bytes,
+                    to + (size_t)x * m->to_bytes, count, left);
+        x += count;
+        if (x < m->width) {
+            uint32_t last = 0;
+            memcpy(&last, to + (size_t)(x - 1U) * m->to_bytes, m->to_bytes);
+            left = _mm_set1_epi32((int)last);
         }
-    }
-    for (; x < m->width; ++x) {
-        uint32_t v = load_pixel(from + (size_t)x * fb, fb);
-        v = m->is_swapped ? (v & 0xFF00FF00U) | (v >> 16U & 255U) | (v & 255U) << 16U : v;
-        v = (m->is_opaque ? v & 0x00FFFFFFU : v) | (is_opaque ? 0xFF000000U : 0U);
-        memcpy(to + (size_t)x * tb, &v, tb);
-    }
-}
-
-static PAG_AVX2 void add_row(const pag_move *m, const uint8_t *above, uint8_t *to) {
-    const size_t size = (size_t)m->width * m->to_bytes;
-    const bool is_opaque = m->is_opaque && m->to_bytes == 4U;
-    const __m256i always = _mm256_set1_epi32(is_opaque ? (int)0xFF000000U : 0);
-    size_t i = 0;
-    for (; i + 32U <= size; i += 32U) {
-        const __m256i sum = _mm256_add_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(to + i)),
-                                            _mm256_loadu_si256((const __m256i *)(const void *)(above + i)));
-        _mm256_storeu_si256((__m256i *)(void *)(to + i), _mm256_or_si256(sum, always));
-    }
-    for (; i < size; ++i) {
-        to[i] = (is_opaque && i % 4U == 3U) ? 255U : (uint8_t)(to[i] + above[i]);
     }
 }
 
@@ -290,25 +384,25 @@ bool pag_unfilter_rows(const pag_move *m, const uint8_t *rows, uint32_t count, c
         if (row[0] >= PAG_FILTERS) {
             return false;
         }
-        if (row[0] == PAG_NONE || row[0] == PAG_UP) {
-            move_row(m, row + 1, to, m->is_opaque && row[0] == PAG_NONE);
-            if (row[0] == PAG_UP) {
-                add_row(m, above, to);
-            }
+        if (row[0] <= PAG_UP) {
+            restore_one(m, (pag_filter)row[0], row + 1, above, to);
             above = to;
             y += 1U;
             continue;
         }
         four_rows r = {.above = above};
+        uint8_t filters[ROWS];
         for (uint32_t k = 0; k < ROWS; ++k) {
             const bool is_there = y + k < count;
-            r.from[k] = (is_there ? row + k * line : room) + 1;
+            const uint8_t *from = is_there ? row + k * line : room;
+            filters[k] = from[0];
+            r.from[k] = from + 1;
             r.to[k] = is_there ? to + k * stride : room + half;
-            if (r.from[k][-1] >= PAG_FILTERS) {
+            if (filters[k] >= PAG_FILTERS) {
                 return false;
             }
         }
-        restore_four(m, &r);
+        restore_four(m, &r, filters);
         y += ROWS;
         above = to + (ROWS - 1U) * stride;
     }

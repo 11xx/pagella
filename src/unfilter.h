@@ -17,16 +17,20 @@ typedef enum pag_filter {
 /* Restores a row in place. above is the row above, or zeros. step is the bytes of a pixel, or 1 if it has fewer. */
 void pag_unfilter(pag_filter filter, uint8_t *row, const uint8_t *above, size_t size, size_t step);
 
-/* Rows of 8 bits a channel, red first, that become rows in the caller's layout. */
+enum {
+    PAG_ROWS_MORE = 16, /* bytes behind the rows that pag_unfilter_rows may look at */
+};
+
+/* Rows of 8 bits a channel, grey or red first, that become rows in the caller's layout. */
 typedef struct pag_move {
     uint32_t width;
-    uint32_t from_bytes, to_bytes; /* of a pixel, 3 or 4 */
+    uint32_t from_bytes, to_bytes; /* of a pixel, 1 to 4 and 3 or 4; an even number in the file has alpha last */
     bool is_swapped; /* blue comes first */
     bool is_opaque; /* a fourth byte is 255 whatever the file says */
 } pag_move;
 
 /* Memory that pag_unfilter_rows needs for a width. */
-size_t pag_unfilter_room(uint32_t width);
+uint64_t pag_unfilter_room(uint32_t width);
 
 /* Whether pag_unfilter_rows works on this machine. */
 bool pag_can_unfilter_rows(void);

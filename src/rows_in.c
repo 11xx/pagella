@@ -21,13 +21,14 @@ bool pag_form_make(pag_form *f, const pag_head *h, pagella_layout layout) {
     }
     f->is_blue_first = layout == PAGELLA_BGRA || layout == PAGELLA_BGRX || layout == PAGELLA_BGR;
     f->is_opaque = layout == PAGELLA_RGB || layout == PAGELLA_BGR || layout == PAGELLA_RGBX || layout == PAGELLA_BGRX;
-    if (h->bits == 8U && (h->kind == PAG_RGBA || (h->kind == PAG_RGB && (!h->has_key || f->is_opaque)))) {
+    const uint32_t samples = pag_samples(h->kind);
+    if (h->bits == 8U && h->kind != PAG_INDEXED && (!h->has_key || f->is_opaque)) {
         f->move = (pag_move){
             .width = h->width,
-            .from_bytes = (h->kind == PAG_RGB) ? 3U : 4U,
+            .from_bytes = samples,
             .to_bytes = f->to_bytes,
             .is_swapped = f->is_blue_first,
-            .is_opaque = f->is_opaque || h->kind == PAG_RGB,
+            .is_opaque = f->is_opaque || samples % 2U != 0U,
         };
     }
     const uint32_t values = (h->bits <= 8U) ? 1U << h->bits : 0U;
