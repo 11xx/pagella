@@ -8,5 +8,5 @@ Public-domain C11 library that writes and reads PNG, with no dependencies beyond
 - A file must not depend on the number of threads, the processor or the compiler.
 - Whatever the chunk `piEC` says, reading in pieces has to give what reading in order gives.
 - Copy no code from other codecs. Rivals are fetched for benchmarks and never stored here.
-- The writer is tuned on titellus's tuning pictures only (`score.py`). Its `check` pictures are for measuring, its `held` ones for releases.
+- The writer is tuned on titellus's tuning pictures (`score.py`) and on those of `bench/pictures.py` (`score.py -w`), both with equal weight. Pictures called `check` are for measuring, `held` ones for releases.
 - Test pictures are drawn or come from public, freely licensed sources. Never capture a real person's screen, and keep user paths out of tests and logs.

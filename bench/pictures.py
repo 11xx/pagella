@@ -18,7 +18,7 @@ LIST = pathlib.Path(__file__).resolve().with_suffix(".tsv")
 CACHE = pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "titellus"
 FOLDER, RESULTS = CACHE / "pictures/web", CACHE / "results"
 SIDES = ("tune", "check", "held")
-PAUSES = {"upload.wikimedia.org": 6, "live.staticflickr.com": 1}  # Seconds between two files of a site, else 0.2.
+PAUSES = {"upload.wikimedia.org": 5, "live.staticflickr.com": 1}  # Seconds between two files of a site, else 0.2.
 AGENT = {"User-Agent": "picture-set-builder/1.0"}
 
 
@@ -29,14 +29,8 @@ def side(series):
 
 
 def download(address):
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(address, headers=AGENT), timeout=60) as answer:
-                return answer.read()
-        except urllib.error.HTTPError as problem:
-            if problem.code != 429 or attempt == 2:
-                raise
-            time.sleep(min(int(problem.headers.get("Retry-After") or 30), 120))
+    with urllib.request.urlopen(urllib.request.Request(address, headers=AGENT), timeout=60) as answer:
+        return answer.read()
 
 
 def original(row):
@@ -54,6 +48,11 @@ def fetch(site, rows):
         try:
             path.with_suffix(".part").write_bytes(download(row["address"]))
             path.with_suffix(".part").replace(path)
+        except urllib.error.HTTPError as problem:
+            wrong.append(f"{row['name']}: {problem}")
+            if problem.code in (403, 429):  # The site refuses, and asking on would be rude.
+                wrong.append(f"{site}: no more files, it asks to wait {problem.headers.get('Retry-After', '?')} seconds")
+                break
         except OSError as problem:
             wrong.append(f"{row['name']}: {problem}")
         time.sleep(PAUSES.get(site, 0.2))
@@ -110,20 +109,23 @@ def main():
             wrong.append(f"{row['name']}: the file has another sum")
             continue
         target = FOLDER / row["side"] / (row["name"] + ".tpic")
-        if not target.exists():
-            try:
-                picture = pixels(row)
-            except (OSError, ValueError, subprocess.CalledProcessError) as problem:
-                wrong.append(f"{row['name']}: {problem}")
-                continue
-            head = struct.pack("<4sIII", b"TPIC", *picture.size, len(picture.getbands()))
-            target.with_suffix(".part").write_bytes(head + picture.tobytes())
-            target.with_suffix(".part").replace(target)
+        try:
+            picture = pixels(row)
+        except (OSError, ValueError, subprocess.CalledProcessError) as problem:
+            wrong.append(f"{row['name']}: {problem}")
+            continue
+        target.with_suffix(".part").write_bytes(
+            struct.pack("<4sIII", b"TPIC", *picture.size, len(picture.getbands())) + picture.tobytes())
+        target.with_suffix(".part").replace(target)
         lists[row["side"]].append(f"{target}\t{row['kind']}\n")
     if "--sums" in sys.argv:
         text = "\n".join("\t".join(line) for line in [lines[0], *([row[c] for c in lines[0]] for row in rows)]) + "\n"
         LIST.write_text(text, encoding="utf-8")
     for s in SIDES:
+        listed = {line.split("\t")[0] for line in lists[s]}
+        for old in (FOLDER / s).glob("*.tpic"):
+            if str(old) not in listed:
+                old.unlink()
         (RESULTS / f"web-{s}-list.txt").write_text("".join(lists[s]))
         print(s, len(lists[s]))
     if wrong:
