@@ -165,11 +165,30 @@ static void write_long(pagella_layout layout, uint32_t threads, bool is_read_oft
     CHECK(atomic_load(&most_taken) - before < threads * (size_t)(is_read_often ? 16000000 : 8000000));
 }
 
+/* A file whose pieces have a megabyte of 1 bit a pixel, which is 64 MB in the largest layouts. */
+static void read_long(void) {
+    enum { WIDTH = 4000, HEIGHT = 5000 };
+    uint8_t *black = calloc(WIDTH, HEIGHT);
+    CHECK(black != NULL);
+    black[1] = 255;
+    const pagella_picture picture = {black, WIDTH, WIDTH, HEIGHT, PAGELLA_GREY};
+    file f = {0};
+    CHECK(pagella_write(&picture, &(pagella_options){.is_read_often = true}, &f.at, &f.size) == PAGELLA_OK);
+    free(black);
+    const size_t before = atomic_load(&taken);
+    atomic_store(&most_taken, before);
+    const pagella_rows_sink sink = {drop_rows, NULL};
+    CHECK(pagella_read_rows(f.at, f.size, &(pagella_options){.threads = 3}, PAGELLA_RGBA16, &sink) == PAGELLA_OK);
+    CHECK(atomic_load(&most_taken) - before < 3U * (size_t)9000000);
+    pagella_free(f.at);
+}
+
 int main(void) {
     atomic_store(&left, -1);
     for (uint32_t i = 0; i < 8U; ++i) {
         write_long((i & 1U) != 0U ? PAGELLA_RGBA16 : PAGELLA_RGBA, (i & 2U) != 0U ? 3U : 1U, (i & 4U) != 0U);
     }
+    read_long();
     for (uint32_t way = 0; way < 6U; ++way) {
         const file f = write_file(way == 5U);
         const size_t before = atomic_load(&taken);

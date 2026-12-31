@@ -45,7 +45,7 @@ The name says that the chunk is private, that readers may skip it, and that prog
 - The rows of an interlaced picture are restored the same way, eight at a time, and their pixels are then spread out. (`read.c`)
 - Checksums use the carry-less multiplication of x86 processors, or the instruction that ARM has for them. They are always checked. (`sums.c`)
 - Vector code is written once. For ARM, `vectors.h` says what the operations of x86 processors mean there, and a register of 256 bits is two of 128. ARM with the highest byte first, and all other processors, run plain C. (`cpu.h`, `vectors.h`)
-- Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
+- Rows for a sink go through a buffer of about a megabyte, or through one for each piece, which wait for their turn. If a piece has more than 8 MiB of pixels, as a large one of 1 bit can have, the file is read in order, too. If a file breaks the promises of `piEC` after some rows have been given, it is read in order from the start and the rest is given: up to there both ways give the same.
 
 ### What is forgiven
 

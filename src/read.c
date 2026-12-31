@@ -22,6 +22,7 @@ enum {
     PASSES = 7,
     AT_ONCE = 8, /* rows of a pass that are restored before they are spread out */
     GIVEN = 1024 * 1024, /* bytes of pixels that a sink gets at once, or one row */
+    WAITING = 8 * 1024 * 1024, /* and that a thread may hold until it is their turn */
 };
 
 #define USUAL_MEMORY (UINT64_C(256) << 20U)
@@ -450,8 +451,11 @@ static bool read_stretches(stretches *t, uint32_t asked) {
     uint64_t share = 0;
     for (uint32_t i = 0; i < t->count; ++i) {
         const needs n = needs_of(j, &t->all[i]);
-        const uint64_t all = n.all + ((j->sink != NULL) ? (uint64_t)t->all[i].rows * j->stride : 0U);
-        share = (all > share) ? all : share;
+        const uint64_t waiting = (j->sink != NULL) ? (uint64_t)t->all[i].rows * j->stride : 0U;
+        if (waiting > WAITING) {
+            return false;
+        }
+        share = (n.all + waiting > share) ? n.all + waiting : share;
     }
     share = (share + 63U) & ~UINT64_C(63);
     const uint32_t threads = pag_threads_for(line * h->height, asked, t->count);

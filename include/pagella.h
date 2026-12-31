@@ -181,8 +181,9 @@ typedef struct pagella_rows_sink {
 } pagella_rows_sink;
 
 /*
- * Gives a picture to a sink, some rows at a time. This takes some megabytes and, for a file that this library did not
- * write, as much as that has. Interlaced ones are held whole. What the sink got is only of use when the call succeeds.
+ * Gives a picture to a sink, some rows at a time. This takes up to 9 MB for each thread, however long the picture is,
+ * and more only where ten rows take that much. A file that this library did not write may need more, within the limit
+ * of the options, and interlaced ones are held whole. What the sink got is only of use when the call succeeds.
  */
 pagella_status pagella_read_rows(const uint8_t *file, size_t size, const pagella_options *options,
                                  pagella_layout layout, const pagella_rows_sink *sink);
