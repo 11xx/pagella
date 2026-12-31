@@ -136,9 +136,12 @@ static void add_colours(bytes *b, const plan *p) {
     for (uint32_t i = 0; i < sizeof data; ++i) {
         data[i] = (gray != 0U && i % 3U != 0U) ? data[i - 1U] : (uint8_t)any(256);
     }
-    const uint32_t count = 1U + any((p->kind == 3U) ? 1U << p->bits : 256U);
-    if (p->kind == 3U || ((p->kind & 2U) != 0U && any(4) == 0U)) {
+    const uint32_t count = 1U + any((p->kind == 3U && any(4) != 0U) ? 1U << p->bits : 256U);
+    if (p->kind == 3U) {
         add_chunk(b, "PLTE", data, (size_t)count * 3U);
+    } else if (any(4) == 0U) { /* nobody needs it, but libpng refuses an empty one */
+        add_chunk(b, "PLTE", data, any(2) != 0U ? count * 3U : 1U + any(sizeof data));
+        b->at[b->size - 1U] ^= (uint8_t)any(2);
     }
     if (any(2) == 0U && (p->kind & 4U) == 0U) {
         for (uint32_t i = 0; p->kind != 3U && i < 6U; i += 2U) { /* a key of a few bits is met now and then */

@@ -50,6 +50,7 @@ The name says that the chunk is private, that readers may skip it, and that prog
 
 Files that break a rule but leave no doubt about their pixels are read. libpng only warns of most of this, too:
 
+- colours in a file of grey, or behind the last one that an index can name, and a damaged list of colours that is only a hint;
 - damaged chunks that nobody needs to see the picture, and those at a wrong place or of a wrong length, which are as if they were not there;
 - a stream with more bytes than the rows need. Its own checksum counts for all of them and neither it nor the rest is looked at, but the checksums of its chunks are;
 - a stream whose copies come from farther away than its head says;

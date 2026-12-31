@@ -95,15 +95,13 @@ static bool read_colours(const uint8_t *p, uint32_t length, pag_head *h) {
     if (length == 0U || length % 3U != 0U || length > 768U || h->colour_count != 0U) {
         return false;
     }
-    if (h->kind != PAG_INDEXED) {
-        return h->kind == PAG_RGB || h->kind == PAG_RGBA; /* a hint for screens with few colours */
-    }
-    h->colour_count = length / 3U;
+    const uint32_t most = 1U << h->bits; /* no pixel can name the colours behind them */
+    h->colour_count = (length / 3U < most) ? length / 3U : most;
     for (uint32_t i = 0; i < h->colour_count; ++i) {
         memcpy(h->colours[i], p + (size_t)i * 3U, 3);
         h->colours[i][3] = 255;
     }
-    return h->colour_count <= 1U << h->bits;
+    return true;
 }
 
 /* What does not fit the picture is left out, and so is a second one, as other readers do. */
@@ -157,6 +155,9 @@ static void read_meaning(const uint8_t *chunk, uint32_t length, pag_head *h) {
 static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head *h) {
     const uint8_t *p = chunk + PAG_CHUNK_HEAD;
     const bool is_needed = (chunk[4] & 0x20U) == 0U;
+    if (pag_is_named(chunk, "PLTE") && h->kind != PAG_INDEXED) {
+        return PAGELLA_OK; /* only a hint for screens with few colours, and nothing at all where all is grey */
+    }
     if (!pag_is_sound(chunk, length)) {
         return is_needed ? PAGELLA_DAMAGED : PAGELLA_OK;
     }

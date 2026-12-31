@@ -272,7 +272,15 @@ static void read_faulty(uint8_t bits, pag_kind kind, chunk colours, size_t size,
 /* What libpng only warns of is forgiven, and what may have cost pixels is not. */
 static void forgive(void) {
     const chunk none = {0};
+    const chunk two = {"PLTE", "abcdef", 6};
     read_faulty(8, PAG_GREY, none, 4, NOTHING, PAGELLA_OK);
+    read_faulty(8, PAG_GREY, two, 4, NOTHING, PAGELLA_OK);
+    read_faulty(8, PAG_GREY, two, 4, COLOURS, PAGELLA_OK);
+    read_faulty(8, PAG_GREY, (chunk){"PLTE", "abcd", 4}, 4, NOTHING, PAGELLA_OK);
+    read_faulty(8, PAG_GREY, (chunk){"PLTE", "", 0}, 4, NOTHING, PAGELLA_OK);
+    read_faulty(1, PAG_INDEXED, (chunk){"PLTE", "abcdefghi", 9}, 4, NOTHING, PAGELLA_OK);
+    read_faulty(1, PAG_INDEXED, two, 4, COLOURS, PAGELLA_DAMAGED);
+    read_faulty(1, PAG_INDEXED, (chunk){"PLTE", "abcd", 4}, 4, NOTHING, PAGELLA_DAMAGED);
     for (size_t size = 5; size < 8U; ++size) {
         read_faulty(8, PAG_GREY, none, size, NOTHING, PAGELLA_OK);
         read_faulty(8, PAG_GREY, none, size, PIXELS, PAGELLA_DAMAGED);
