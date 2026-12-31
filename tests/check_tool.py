@@ -207,6 +207,9 @@ def check_chunks(place):
     expect("samples that still fit are kept", [p for p in parts_of(made) if p[0] in (b"sBIT", b"bKGD")] == samples)
     told = run("-f", "-o", made, png(place / "bits.png", *samples, pixels=two))[1]
     expect("and dropped otherwise", b"without sBIT, bKGD" in told and b"sBIT" not in dict(parts_of(made)))
+    source = png(place / "late.png", (b"gAMA", struct.pack(">I", 45455)), behind=[(b"cICP", bytes((12, 13, 0, 1)))])
+    told = run("-f", "-o", made, source)[1]
+    expect("colours behind the pixels mean nothing", b"without cICP" in told and b"cICP" not in dict(parts_of(made)))
     grey = bytes(i // 9 % 200 for i in range(WIDTH * HEIGHT) for _ in range(3))
     sound = png(place / "sound.png", (b"tEXt", b"a\0b")).read_bytes()
     alone = {

@@ -73,7 +73,7 @@ bool has_still_apart(const buffer *file) {
 
 typedef enum fate {
     PART_OF_PICTURE, /* the new file has its own */
-    COLOURS, /* stand before all others */
+    COLOURS, /* stand before all others, and mean nothing behind the pixels */
     NOTE,
     LOST,
 } fate;
@@ -155,6 +155,7 @@ static const char *check(const buffer *old, const pair *p, char *dropped, size_t
     chunk c = {0};
     size_t end = SIGNATURE;
     bool is_over = false;
+    bool is_behind = false;
     bool has_odd_times = false;
     while (!is_over && next_chunk(old, &c)) {
         const fate what = fate_of(&c, p);
@@ -166,7 +167,8 @@ static const char *check(const buffer *old, const pair *p, char *dropped, size_t
         if (is_named(&c, "iCCP") && ((p->old[COLOUR_KIND] ^ p->made[COLOUR_KIND]) & HAS_COLOURS) != 0) {
             return "has a colour profile that its pixels would not fit any more, and is left alone";
         }
-        if (what == LOST) {
+        is_behind = is_behind || is_named(&c, "IDAT");
+        if (what == LOST || (what == COLOURS && is_behind)) {
             name_lost(&c, dropped, room);
         }
         has_odd_times = has_odd_times || (p->are_moving && has_odd_time(&c));
@@ -185,7 +187,7 @@ static void copy_some(const buffer *old, const pair *p, fate wanted, bool behind
     bool is_behind = false;
     for (chunk c = {0}; next_chunk(old, &c);) {
         is_behind = is_behind || is_named(&c, "IDAT");
-        if (fate_of(&c, p) == wanted && (is_behind == behind || wanted == COLOURS)) {
+        if (fate_of(&c, p) == wanted && is_behind == behind) {
             append(out, &c);
         }
     }
