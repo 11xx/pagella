@@ -383,7 +383,7 @@ bool pag_read_zones(const pag_zones_task *task, uint32_t threads) {
     const uint64_t share = sizeof(pag_inflate) + task->room + t.front + ((uint64_t)t.room + PAG_BEHIND) * 2U + ALIGNED;
     const size_t side = MEANINGS + 2U * t.line;
     const uint64_t rest = (t.chunk_count > 1U ? t.size : 0U) + (uint64_t)t.chunk_count * 2U * sizeof *t.chunks +
-                          (count + 1U) * (sizeof *t.all + side);
+                          (count + 1U) * (sizeof *t.all + side) + pag_pool_size();
     if (share * threads + rest > task->memory) {
         return false;
     }

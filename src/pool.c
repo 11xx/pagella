@@ -108,6 +108,10 @@ uint32_t pag_pool_threads(const pag_pool *pool) {
     return pool->threads;
 }
 
+size_t pag_pool_size(void) {
+    return sizeof(pag_pool);
+}
+
 void pag_pool_run(pag_pool *pool, uint32_t count, pag_task task, void *context) {
     if (count <= 1U || pool->started == 0U) {
         for (uint32_t i = 0; i < count; ++i) {

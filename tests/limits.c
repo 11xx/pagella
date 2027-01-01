@@ -187,12 +187,65 @@ static void read_long(void) {
     pagella_free(f.at);
 }
 
+static pagella_status read_noise(const file *f, uint32_t way, size_t memory, uint32_t side, uint8_t *to) {
+    const pagella_options options = {.threads = 4, .memory = memory};
+    const size_t stride = (size_t)side * 4U;
+    if (way == 0U) {
+        return pagella_read(f->at, f->size, &options, PAGELLA_RGBA, to, stride);
+    }
+    if (way == 1U) {
+        return pagella_read_rows(f->at, f->size, &options, PAGELLA_RGBA, &(pagella_rows_sink){drop_rows, NULL});
+    }
+    pagella_player *player = NULL;
+    pagella_shown shown;
+    pagella_status status = pagella_player_open(f->at, f->size, &options, PAGELLA_RGBA, &player);
+    status = (status == PAGELLA_OK) ? pagella_player_next(player, to, stride, &shown) : status;
+    pagella_player_close(player);
+    return status;
+}
+
+/* One byte less than reading on several threads takes is too little for that. */
+static void read_just_below(void) {
+    enum { WIDE = 1100 };
+    uint8_t *noise = malloc(WIDE * WIDE * 4);
+    CHECK(noise != NULL);
+    for (uint32_t i = 0; i < WIDE * WIDE; ++i) {
+        const uint32_t v = (i ^ i >> 7U) * 2654435761U;
+        const uint8_t made[4] = {(uint8_t)(v >> 27U), (uint8_t)(v >> 19U & 31U), (uint8_t)(v >> 11U & 31U), 255};
+        memcpy(noise + (size_t)i * 4U, made, 4);
+    }
+    file f = {0};
+    CHECK(pagella_write(&(pagella_picture){noise, WIDE * 4, WIDE, WIDE, PAGELLA_RGBA}, NULL, &f.at, &f.size) ==
+          PAGELLA_OK);
+    for (uint32_t way = 0; way < 6U; ++way) {
+        if (way == 3U) { /* without the chunk about pieces, which stands right behind the first one */
+            CHECK(memcmp(f.at + 37, "piEC", 4) == 0);
+            memmove(f.at + 33, f.at + 49, f.size - 49U);
+            f.size -= 16U;
+        }
+        const size_t before = atomic_load(&taken);
+        size_t limit = 1000000000;
+        size_t most = 0;
+        for (uint32_t i = 0; i < 2U; ++i) {
+            atomic_store(&most_taken, before);
+            const pagella_status status = read_noise(&f, way % 3U, limit, WIDE, noise);
+            CHECK(status == PAGELLA_OK || (i != 0U && status == PAGELLA_TOO_LARGE));
+            most = atomic_load(&most_taken) - before;
+            CHECK(most <= limit);
+            limit = most - 1U;
+        }
+    }
+    pagella_free(f.at);
+    free(noise);
+}
+
 int main(void) {
     atomic_store(&left, -1);
     for (uint32_t i = 0; i < 8U; ++i) {
         write_long((i & 1U) != 0U ? PAGELLA_RGBA16 : PAGELLA_RGBA, (i & 2U) != 0U ? 3U : 1U, (i & 4U) != 0U);
     }
     read_long();
+    read_just_below();
     for (uint32_t way = 0; way < 7U; ++way) {
         const file f = write_file(way == 5U);
         const size_t before = atomic_load(&taken);

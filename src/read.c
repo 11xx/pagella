@@ -23,6 +23,7 @@ enum {
     AT_ONCE = 8, /* rows of a pass that are restored before they are spread out */
     GIVEN = 1024 * 1024, /* bytes of pixels that a sink gets at once, or one row */
     WAITING = 8 * 1024 * 1024, /* and that a thread may hold until it is their turn */
+    LISTED = 16 * 1024, /* most stretches that are listed for a sink, whose memory must not grow with the height */
 };
 
 #define USUAL_MEMORY (UINT64_C(256) << 20U)
@@ -475,7 +476,8 @@ static bool read_stretches(stretches *t, uint32_t asked) {
     }
     share = (share + 63U) & ~UINT64_C(63);
     const uint32_t threads = pag_threads_for(line * j->enough, asked, t->needed);
-    if (threads < 2U || share > (j->memory - t->count * sizeof *t->all) / threads) {
+    const uint64_t rest = (uint64_t)t->count * sizeof *t->all + pag_pool_size();
+    if (threads < 2U || rest > j->memory || share > (j->memory - rest) / threads) {
         return false;
     }
     t->share = (size_t)share;
@@ -507,7 +509,8 @@ static bool read_stretches(stretches *t, uint32_t asked) {
 static bool read_at_once(job *j, uint32_t asked) {
     stretches t = {.job = j, .count = count_stretches(j)};
     /* Each one has a chunk, so that a small file cannot ask for much. */
-    if (t.count < 2U || t.count > j->size / PAG_CHUNK_HEAD || asked == 1U || t.count > j->memory / sizeof *t.all) {
+    if (t.count < 2U || t.count > j->size / PAG_CHUNK_HEAD || asked == 1U || t.count > j->memory / sizeof *t.all ||
+        (j->sink != NULL && t.count > LISTED)) {
         return false;
     }
     t.needed = (j->enough < j->head.height) ? (j->enough - 1U) / j->head.piece_rows + 1U : t.count;
@@ -598,8 +601,8 @@ uint64_t pag_memory_limit(const pag_head *h, const pagella_options *options) {
     if (options != NULL && options->memory != 0U) {
         return options->memory;
     }
-    const uint64_t usual = USUAL_MEMORY + (uint64_t)h->width * 16U * h->height;
-    return (usual < SIZE_MAX) ? usual : SIZE_MAX;
+    const uint64_t pixels = (uint64_t)h->width * h->height;
+    return (pixels < (SIZE_MAX - USUAL_MEMORY) / 16U) ? USUAL_MEMORY + pixels * 16U : SIZE_MAX;
 }
 
 static void set_limit(job *j, const pagella_options *options) {

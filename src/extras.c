@@ -6,6 +6,7 @@
 #include "chunks.h"
 #include "deflate.h"
 #include "inflate.h"
+#include "read.h"
 #include "sums.h"
 
 enum {
@@ -419,10 +420,7 @@ pagella_status pagella_read_extras(const uint8_t *file, size_t size, const pagel
     if (status != PAGELLA_OK) {
         return status;
     }
-    found f = {.kind = head.kind, .memory = USUAL_MEMORY};
-    if (options != NULL && options->memory != 0U) {
-        f.memory = options->memory;
-    }
+    found f = {.kind = head.kind, .memory = (size_t)pag_memory_limit(&head, options)};
     read_parts(&f, file, size, head.pixels);
     if (f.status == PAGELLA_OK) {
         f.status = gather(&f, extras);
