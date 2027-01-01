@@ -212,6 +212,12 @@ static void use_fixed(pag_deflate *d) {
     }
 }
 
+/* What stored blocks take behind so many bits that a byte has already. */
+static uint64_t stored_bits(uint32_t count, size_t size) {
+    const uint64_t blocks = (size == 0U) ? 1U : ((uint64_t)size + STORED - 1U) / STORED;
+    return ((count + 3U + 7U) & ~7U) - count + 32U + (blocks - 1U) * 40U + (uint64_t)size * 8U;
+}
+
 static void write_stored(bit_out *o, const uint8_t *data, size_t size, bool is_last) {
     do {
         const size_t part = (size < STORED) ? size : STORED;
@@ -287,11 +293,12 @@ static void write_block(pag_deflate *d, bit_out *o, const uint8_t *data, size_t 
     code_head head;
     plan_head(d, &head);
     const uint64_t bits = head.bits + coded_bits(d, b);
-    if (bits / 8U >= size) {
+    const uint64_t fixed = fixed_bits(b);
+    if (stored_bits(o->count, size) <= ((bits < fixed) ? bits : fixed)) {
         write_stored(o, data, size, is_last);
         return;
     }
-    if (bits >= fixed_bits(b)) {
+    if (bits >= fixed) {
         use_fixed(d);
         put(o, (is_last ? 1U : 0U) | 1U << 1U, 3);
         flush(o);
