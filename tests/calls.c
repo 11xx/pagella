@@ -75,8 +75,8 @@ static void read_calls(void) {
     CHECK(memcmp(back, pixels, sizeof back) == 0);
     for (size_t cut = 0; cut < size; ++cut) {
         const pagella_status status = pagella_read(file, cut, NULL, PAGELLA_RGBA, back, stride);
-        /* Behind the last pixel stand only the checksum of their chunk and the chunk for the end. */
-        CHECK(status == ((cut + 16U < size) ? PAGELLA_CUT_OFF : PAGELLA_OK));
+        /* Behind the chunk of the pixels stands only the one for the end, which may be missing. */
+        CHECK(status == ((cut + 12U < size) ? PAGELLA_CUT_OFF : PAGELLA_OK));
     }
     pagella_extras *extras = NULL;
     CHECK(pagella_read_extras(file, size, NULL, &extras) == PAGELLA_OK && extras != NULL && extras->icc == NULL);

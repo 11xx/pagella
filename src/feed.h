@@ -29,6 +29,7 @@ typedef struct pag_feed {
     uint32_t unproven; /* bytes that were given of a chunk whose checksum is not compared yet, or wrong */
     bool is_over; /* there is nothing more to give */
     bool is_cut; /* the file ends within a chunk, or where a chunk should begin */
+    bool is_broken_off; /* the first of these two */
     bool is_damaged; /* a checksum is wrong */
 } pag_feed;
 
@@ -41,7 +42,7 @@ static inline size_t pag_feed_left(const pag_feed *f) {
     return f->is_over ? 0U : f->left + ((f->next < end) ? end - f->next : 0U);
 }
 
-/* Goes through what is left. False when a checksum is wrong. */
+/* Goes through what is left. False when a checksum is wrong, or when the file ends within a chunk. */
 bool pag_feed_drain(pag_feed *f);
 
 /*

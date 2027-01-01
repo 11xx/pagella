@@ -32,6 +32,7 @@ static void begin_chunk(pag_feed *f) {
         f->is_over = true;
         return;
     }
+    f->is_broken_off = f->is_cut;
     f->from = f->file + f->next + PAG_CHUNK_HEAD;
     f->left = length;
     f->sum = pag_crc(0, f->from - 4, 4);
@@ -84,7 +85,7 @@ bool pag_feed_drain(pag_feed *f) {
     while (size != 0U) {
         (void)take(f, PAG_FEED_ROOM, &size);
     }
-    return !f->is_damaged;
+    return !f->is_damaged && !f->is_broken_off;
 }
 
 bool pag_feed_prove(pag_feed *f, size_t unused) {
