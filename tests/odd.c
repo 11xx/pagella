@@ -22,7 +22,7 @@ enum {
 
 typedef struct bytes {
     uint8_t *at;
-    size_t size, read;
+    size_t size, room, read;
 } bytes;
 
 /* What a file is going to be. */
@@ -122,8 +122,11 @@ static odd make_stream(plan *p) {
 }
 
 static void add_chunk(bytes *b, const char *name, const uint8_t *data, size_t size) {
-    b->at = realloc(b->at, b->size + size + 12U);
-    CHECK(b->at != NULL);
+    if (b->room - b->size < size + 12U) {
+        b->room = (b->room + size + 12U) * 2U;
+        b->at = realloc(b->at, b->room);
+        CHECK(b->at != NULL);
+    }
     if (size != 0U) {
         memmove(b->at + b->size + 8U, data, size);
     }
@@ -192,7 +195,7 @@ static bytes make_file(void) {
     static const uint8_t signature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     plan p = make_plan();
     odd o = make_stream(&p);
-    bytes b = {.at = malloc(8), .size = 8};
+    bytes b = {.at = malloc(8), .size = 8, .room = 8};
     CHECK(b.at != NULL);
     memcpy(b.at, signature, 8);
     uint8_t head[13] = {[8] = (uint8_t)p.bits, [9] = (uint8_t)p.kind, [12] = (uint8_t)(p.passes == 7U ? 1 : 0)};
