@@ -12,7 +12,9 @@
  * context can be anything, and goes to the function beside it. A function that fails leaves its results as they were,
  * all but the pixels of a picture that it was reading. There is no global state: any number of threads may use the
  * library at once, each with its own arguments. Rows go from top to bottom, each one stride bytes behind the one before.
- * A stride is at least the bytes of the pixels in a row.
+ * A stride is at least the bytes of the pixels in a row. Alpha is straight: no colour is multiplied with it.
+ *
+ * The library needs POSIX threads, and GCC or Clang to build it, whose vectors it uses on every processor.
  */
 #ifdef __cplusplus
 extern "C" {
@@ -22,7 +24,7 @@ typedef enum pagella_status {
     PAGELLA_OK = 0,
     PAGELLA_NO_MEMORY,
     PAGELLA_BAD_ARGUMENT,
-    PAGELLA_TOO_LARGE, /* more than the format or a limit of memory allows */
+    PAGELLA_TOO_LARGE, /* more than the format, a limit of memory or this library allows */
     PAGELLA_SOURCE_FAILED, /* a function that gives rows returned false */
     PAGELLA_SINK_FAILED, /* a function that takes bytes or rows returned false */
     PAGELLA_NOT_PNG,
@@ -57,7 +59,7 @@ typedef enum pagella_layout {
 typedef struct pagella_picture {
     const uint8_t *pixels;
     size_t stride;
-    uint32_t width;
+    uint32_t width; /* up to 238,609,294, for all that is written */
     uint32_t height;
     pagella_layout layout;
 } pagella_picture;
@@ -74,14 +76,18 @@ typedef enum pagella_srgb {
 /*
  * What a file says beside its pixels. Zeros say nothing. The library passes all this on to the byte and never acts on
  * it. If several members say what the colours mean, only the first of these counts: primaries with transfer, icc, srgb,
- * and gamma with chromaticities. Without any of them the colours are sRGB.
+ * and gamma with chromaticities. Without any of them the colours are sRGB. Beside srgb, gamma is 45455 or 0, and
+ * chromaticities are those of sRGB or 0.
+ *
+ * Of a profile, Exif and XMP the library only looks at the head, and whether they are plainly cut short. Programs that
+ * use what is in them have to check it. Each has at most 1 GiB.
  */
 typedef struct pagella_extras {
     const uint8_t *icc; /* an ICC profile: for grey with a layout of grey, and for RGB with others */
     size_t icc_size;
     const uint8_t *exif; /* begins with the byte order, "II" or "MM" */
     size_t exif_size;
-    const uint8_t *xmp; /* text in UTF-8, which nobody checks */
+    const uint8_t *xmp; /* text in UTF-8, which nobody checks, without a zero */
     size_t xmp_size;
     /* What follows is only in PNG. First the numbers of ITU-T H.273: 12 and 13 are Display P3, 9 and 16 BT.2020 PQ. */
     uint8_t primaries;
@@ -105,8 +111,9 @@ typedef struct pagella_extras {
 typedef struct pagella_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses. The file does not depend on it. */
     /*
-     * Most bytes that reading may take beside file and pixels. 0 stands for 256 MiB and 16 bytes for each pixel. A file
-     * that needs more is PAGELLA_TOO_LARGE.
+     * Most bytes that reading may take beside file and pixels, also where it makes room for these itself, and beside
+     * the stacks of its threads. 0 stands for 256 MiB and 16 bytes for each pixel. A file that needs more is
+     * PAGELLA_TOO_LARGE.
      */
     size_t memory;
     const pagella_extras *extras; /* for writing, or null. What breaks the rules of PNG is a bad argument. */
@@ -154,7 +161,7 @@ typedef struct pagella_info {
     uint32_t height;
     uint32_t bits; /* of a sample, or of an index into a table of colours: 1, 2, 4, 8 or 16 */
     bool has_alpha; /* or a colour that stands for nothing */
-    bool is_grey; /* so that layouts of grey can hold it */
+    bool is_grey; /* so that layouts of grey can hold it. Its profile may still be for RGB, and need such a layout. */
     bool has_colours; /* the file says that its colours are not sRGB: see pagella_read_extras */
     bool is_animation; /* which a player shows; other functions read the picture for programs that know none */
     uint32_t frames; /* 1 for a still picture */
@@ -223,7 +230,7 @@ typedef struct pagella_animation {
 /* Writes one picture after another into a file. One thread at a time may use a writer. */
 typedef struct pagella_animation_writer pagella_animation_writer;
 
-/* The options say what they say for a still picture. The writer copies what stands beside the pixels. */
+/* The options say what they say for a still picture. A profile is for RGB. The writer copies what the extras hold. */
 pagella_status pagella_animation_writer_open(const pagella_animation *animation, const pagella_options *options,
                                              pagella_animation_writer **writer);
 
@@ -254,7 +261,8 @@ typedef struct pagella_player pagella_player;
 
 /*
  * A still picture plays as one frame. The file has to stay as it is until the player is closed. Frames are given in the
- * layout, and have the size that pagella_read_info gives.
+ * layout, and have the size that pagella_read_info gives. Where a frame lets others shine through, the samples are mixed
+ * as they stand in the file, as browsers do, and not as light.
  */
 pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagella_options *options,
                                    pagella_layout layout, pagella_player **player);

@@ -2,11 +2,11 @@
 
 ## Writing
 
-1. **Colours.** A picture of up to 256 colours is written by index, or as grey when it is grey. An alpha that is 255 everywhere is left out. Grey pictures with alpha take two samples a pixel. When only one colour is clear and no full pixel has it, a chunk in front of the pixels names it instead of an alpha. The list of colours can take a good part of a small file: from an eighth on, the picture is written without the list as well, and the shorter file counts. For pictures of 16 bits a first look finds out whether 8 are enough, since many programs only repeat the upper byte. (`rows_out.c`, `layout.c`, `write.c`)
+1. **Colours.** A picture of up to 256 colours is written by index, or as grey when it is grey. An alpha that is 255 everywhere is left out. Grey pictures with alpha take two samples a pixel. When only one colour is clear and no full pixel has it, a chunk in front of the pixels names it instead of an alpha. The list of colours can take a good part of a small file: from an eighth on, without counting profiles and notes, the picture is written without the list as well, and the shorter file counts. For pictures of 16 bits a first look finds out whether 8 are enough, since many programs only repeat the upper byte. (`rows_out.c`, `layout.c`, `write.c`)
 2. **Filters.** Rows of text, windows and drawings stay as they are, because exact pixels repeat. In photographs and slopes hardly any do, and there each row gets the filter that leaves the smallest numbers in a sample of it. Which of the two is better is decided for a piece at a time. If nearly none or nearly all of the bytes that change do so by little, that is plain to see. Otherwise the piece is prepared both ways and judged by an estimate: what runs of a neighbour and pairs of pixels that stood somewhere before cost, and the entropy of all others. With 16 bits each row decides by itself, and the upper bytes count eight times as much, because the lower ones are mostly noise. (`rows_out.c`)
 3. **Copies.** Where a pixel begins, five places are asked whether the same bytes follow there: the pixel before, the row above, the last two places of the same pair of pixels, and the last one of the same pixel. In filtered rows the first three are enough. A copy of 12 bytes or more is taken at once. (`steps.c`)
 4. **Prices.** Between those long copies, the cheapest way through up to 1 KiB is found, step by step from the front: each byte is reached by a literal or by one of the short copies that end there, whichever makes the way shorter. What literals, lengths and distances cost is estimated from those that were written before, so that one pass is enough. Where copies save hardly anything, as in most photographs, only one stretch of sixteen is searched. (`steps.c`)
-5. **Codes.** After 20,000 symbols a new block begins, with codes that fit it. Small pictures use the codes that every reader knows when describing better ones would take more. (`deflate.c`)
+5. **Codes.** After 20,000 symbols a new block begins, with codes that fit it. Small blocks use the codes that every reader knows when describing better ones would take more, and go without codes when that is shortest. (`deflate.c`)
 
 The filtered rows are cut into pieces of 256 KiB, or of a sixteenth of all rows up to a megabyte. Each is coded by itself, on any thread, and refers to nothing before it. That makes files about 1% larger. Every 512 KiB of rows are worth another thread. The pieces are the same for any number of them, and so is the file.
 
@@ -61,7 +61,7 @@ Files that break a rule but leave no doubt about their pixels are read. libpng o
 - a stream whose copies come from farther away than its head says;
 - whatever stands behind the pixels, and a missing end.
 
-Everything that casts doubt on the pixels is an error: a chunk of pixels or a stream with a wrong checksum, too few bytes, other chunks between those of the pixels, and a list of colours that is damaged where the pixels need it. (`chunks.c`, `read.c`)
+Everything that casts doubt on the pixels is an error: a chunk of pixels or a stream with a wrong checksum, a chunk of pixels that the file ends in, too few bytes, other chunks between those of the pixels, and a list of colours that is damaged where the pixels need it. (`chunks.c`, `read.c`)
 
 ### Several threads
 
@@ -90,6 +90,9 @@ Profiles, numbers for colours, Exif and XMP pass through the library as they are
 - They stand in front of the colours and pixels, so the first part of a file tells them. When reading, Exif and XMP may also stand behind the pixels.
 - An ICC profile for RGB may not stand in a file of grey, so grey pictures are written by index then.
 - If a chunk is there twice, the first one counts. Damaged ones, and those that break the rules, are as if they were not there. They never cost any pixels.
+- What says what colours mean has to stand in front of the list of colours, even if the pixels do not need that list. Behind it, it is as if it were not there.
+- The standard says which gamma and chromaticities sRGB has. The writer refuses others beside `sRGB`, and the reader leaves them out.
+- Of Exif, a profile and XMP only the head is looked at. Exif needs its first 8 bytes, and a profile room for as many parts as it counts.
 - A profile begins with its size, and unpacking stops as soon as there is more. Text stops at the limit of memory.
 - When a file has several ways to say what its colours mean, all are given. The standard has an order: `cICP`, `iCCP`, `sRGB`, then `gAMA` and `cHRM`. `pagella_read_info` follows it, but does not unpack a profile, so that a damaged one counts there.
 
@@ -98,15 +101,16 @@ Profiles, numbers for colours, Exif and XMP pass through the library as they are
 The writer keeps the picture before, and codes the smallest rectangle around the pixels that differ from it. (`animation_out.c`)
 
 - Pixels in the rectangle that stay as they were can be left out, as holes through which the old ones show. A frame is coded whole and with holes, and the smaller one is kept. Holes only work where all new pixels are opaque.
-- All frames of a file have to be of one kind. Up to 256 colours in all go by index, one of them for the holes. More colours take red, green and blue, with one colour that stands for a hole, and a picture that has that colour or an alpha takes red, green, blue and alpha. When a new picture needs a larger kind, the frames so far are played and written again. That happens at most twice.
+- All frames of a file have to be of one kind. Up to 256 colours in all go by index, one of them for the holes. Its place is kept from the second frame on, and a real colour gets it if no frame has holes and all others are taken. More colours take red, green and blue, with one colour that stands for a hole, and a picture that has that colour or an alpha takes red, green, blue and alpha. When a new picture needs a larger kind, the frames so far are played and written again. That happens at most twice.
 - A picture like the one before makes that one last longer. A time that has no place in 16 bits of milliseconds is given in larger parts of a second, or goes on in a frame of one pixel that changes nothing.
 - The first frame is also the picture for programs that know no animations.
 
 The player draws on a canvas of its own with 8 or 16 bits a channel and gives the part that may have changed. (`player.c`)
 
-- Colours are mixed as they stand in the file, like browsers do, and each sample is rounded once from the exact fraction.
-- The numbers of the chunks have to be in order, and all frames have to be inside the picture. Everything else is damage. Frames before it are still given.
-- Times are kept in nanoseconds and rounded where a frame ends, so that they do not drift.
+- Colours are mixed as they stand in the file, like browsers do, and each sample is rounded once from the exact fraction. The standard advises to mix light instead, which would look different from everywhere else.
+- The numbers of the chunks have to be in order, all frames have to be inside the picture, and there have to be as many as the file says. Everything else is damage. Frames before it are still given.
+- Times are exact fractions of a millisecond, as far as 32 bits can name their parts, and are rounded where a frame ends, halves upwards. So they do not drift.
+- The memory of a frame that is mixed, or of a place that comes back later, counts when that frame comes. A still picture takes no more than its canvas and what reading takes.
 
 ## Checks
 
@@ -120,7 +124,8 @@ The player draws on a canvas of its own with 8 or 16 bits a channel and gives th
 - writes animations and plays them, and plays others that were put together from frames of libpng, beside a plain drawing of what the standard says;
 - writes rows from a function and gives rows to one, compares both with the ways through memory, and lets each call fail;
 - reads large files of libpng on several threads and in order, whole and broken, and compares the pixels;
-- lets each request for memory fail in turn, and counts what reading takes against its limit.
+- lets each request for memory fail in turn, and counts what reading takes against its limit;
+- tries single rules of the format with a file that is made for each of them.
 
 All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read on several threads are the same as in order.
 
