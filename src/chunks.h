@@ -51,6 +51,7 @@ typedef struct pag_head {
     uint32_t bits;
     pag_kind kind;
     bool is_interlaced;
+    bool has_list; /* a list of colours was there, needed or not. What colours mean has to stand in front of it. */
     pag_rank colour_rank;
     bool has_colours; /* other than sRGB */
     uint32_t colour_count; /* of an indexed picture */

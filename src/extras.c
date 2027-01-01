@@ -12,6 +12,8 @@
 enum {
     NUMBERS_ROOM = 256, /* for all chunks of a known length */
     PROFILE_HEAD = 128,
+    PROFILE_ENTRY = 12, /* for each part of a profile, behind their number */
+    EXIF_HEAD = 8, /* with the place of its first list */
     MOST_NAME = 79,
     FIRST_ROOM = 4096,
     MOST_PART = 1 << 30,
@@ -29,15 +31,17 @@ enum {
     XMP_FRONT = sizeof xmp_front, /* the string brings the last zero */
 };
 
+/* Whether a profile is for such colours and not plainly cut short. */
 static bool is_profile(const uint8_t *p, size_t size, const char *space) {
-    return size >= PROFILE_HEAD && pag_number(p) == size && memcmp(p + 36, "acsp", 4) == 0 &&
-           memcmp(p + 16, space, 4) == 0;
+    enum { LEAST = PROFILE_HEAD + 4 };
+    return size >= LEAST && pag_number(p) == size && memcmp(p + 36, "acsp", 4) == 0 && memcmp(p + 16, space, 4) == 0 &&
+           pag_number(p + PROFILE_HEAD) <= (size - LEAST) / PROFILE_ENTRY;
 }
 
 static bool is_exif(const uint8_t *p, size_t size) {
     static const uint8_t little[4] = {'I', 'I', 42, 0};
     static const uint8_t big[4] = {'M', 'M', 0, 42};
-    return size >= 4U && (memcmp(p, little, 4) == 0 || memcmp(p, big, 4) == 0);
+    return size >= EXIF_HEAD && (memcmp(p, little, 4) == 0 || memcmp(p, big, 4) == 0);
 }
 
 static bool has_cicp(const pagella_extras *e) {
@@ -206,6 +210,7 @@ typedef struct found {
     part icc, exif, xmp;
     size_t memory; /* that may still be taken */
     pag_kind kind;
+    bool has_list; /* a list of colours was there, and what follows it does not say what they mean */
     pagella_status status;
 } found;
 
@@ -353,9 +358,9 @@ static void read_part(found *f, const uint8_t *chunk, uint32_t length, bool is_b
         if (f->exif.size == 0U && is_exif(p, length)) {
             f->exif = (part){.bytes = p, .size = length};
         }
-    } else if (is_before_pixels && pag_is_named(chunk, "iCCP")) {
+    } else if (is_before_pixels && !f->has_list && pag_is_named(chunk, "iCCP")) {
         read_profile(f, p, length);
-    } else if (is_before_pixels) {
+    } else if (is_before_pixels && (!f->has_list || pag_is_named(chunk, "pHYs"))) {
         /* Numbers that make no sense are as if they were not there. */
         pagella_extras more = f->numbers;
         read_numbers(&more, chunk, length);
@@ -373,6 +378,7 @@ static void read_parts(found *f, const uint8_t *file, size_t size, size_t pixels
         if (length > size - at - PAG_CHUNK_HEAD - PAG_CHUNK_END || pag_is_named(chunk, "IEND")) {
             return;
         }
+        f->has_list = f->has_list || pag_is_named(chunk, "PLTE");
         const bool is_note = (chunk[4] & 0x20U) != 0U; /* which nobody needs to see the picture */
         if (is_note && pag_is_sound(chunk, length)) {
             read_part(f, chunk, length, at < pixels);
@@ -394,7 +400,7 @@ static const uint8_t *put_part(uint8_t **to, const part *p) {
 /* Puts all that was found into one block. */
 static pagella_status gather(const found *f, pagella_extras **extras) {
     const uint64_t size = (uint64_t)sizeof(pagella_extras) + f->icc.size + f->exif.size + f->xmp.size;
-    if (size > f->memory) {
+    if (size > f->memory || f->icc.size > MOST_PART || f->exif.size > MOST_PART || f->xmp.size > MOST_PART) {
         return PAGELLA_TOO_LARGE;
     }
     pagella_extras *e = malloc((size_t)size);

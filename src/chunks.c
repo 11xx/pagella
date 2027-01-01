@@ -155,6 +155,7 @@ static void read_meaning(const uint8_t *chunk, uint32_t length, pag_head *h) {
 static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head *h) {
     const uint8_t *p = chunk + PAG_CHUNK_HEAD;
     const bool is_needed = (chunk[4] & 0x20U) == 0U;
+    h->has_list = h->has_list || pag_is_named(chunk, "PLTE");
     if (pag_is_named(chunk, "PLTE") && h->kind != PAG_INDEXED) {
         return PAGELLA_OK; /* only a hint for screens with few colours, and nothing at all where all is grey */
     }
@@ -173,7 +174,7 @@ static pagella_status read_chunk(const uint8_t *chunk, uint32_t length, pag_head
         h->loops = pag_number(p + 4);
     } else if (is_needed) {
         return pag_is_named(chunk, "IHDR") || pag_is_named(chunk, "IEND") ? PAGELLA_DAMAGED : PAGELLA_UNSUPPORTED;
-    } else {
+    } else if (!h->has_list) {
         read_meaning(chunk, length, h);
     }
     return PAGELLA_OK;

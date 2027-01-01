@@ -125,7 +125,7 @@ def moving(path, frames, *before, kind=2, depth=8, still=None):
 
 def profile_for(space):
     """As much of a colour profile as programs look at."""
-    return struct.pack(">I4sI4s4s4s12s4s", 128, b"none", 0x02100000, b"mntr", space, b"XYZ ", b"", b"acsp") + bytes(88)
+    return struct.pack(">I4sI4s4s4s12s4s", 132, b"none", 0x02100000, b"mntr", space, b"XYZ ", b"", b"acsp") + bytes(92)
 
 
 def run(*args, **more):
