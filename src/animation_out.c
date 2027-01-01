@@ -225,6 +225,10 @@ static pagella_status add_part(pagella_animation_writer *w, const pagella_rectan
     if (!is_holed && w->plan.spare != spare) {
         pag_plan_free_spare(&w->plan, spare);
     }
+    const uint32_t numbered = (w->frames != 0U) ? (is_holed ? holed_chunks : chunks) : 0U;
+    if (status == PAGELLA_OK && (uint64_t)w->number + numbered > PAG_CHUNK_MOST) {
+        status = PAGELLA_TOO_LARGE;
+    }
     if (status == PAGELLA_OK) {
         uint8_t control[CONTROL_SIZE] = {0};
         uint8_t *p = control + PAG_CHUNK_HEAD;
@@ -238,7 +242,7 @@ static pagella_status add_part(pagella_animation_writer *w, const pagella_rectan
         const size_t begin = w->body.size;
         (void)pag_end_chunk(control, "fcTL", CONTROL_SIZE - PAG_CHUNK_HEAD - PAG_CHUNK_END);
         if (pag_buffer_add(&w->body, control, sizeof control) && pag_buffer_add(&w->body, best->bytes, best->size)) {
-            w->number += 1U + ((w->frames != 0U) ? (is_holed ? holed_chunks : chunks) : 0U);
+            w->number += 1U + numbered;
             w->last = begin;
             w->frames += 1U;
             w->has_holes = w->has_holes || is_holed;
