@@ -86,7 +86,7 @@ LEFTOVERS_COUNT ?= 600
 ZONES_COUNT ?= 24
 ODD_COUNT ?= 500
 # The linker of macOS cannot put itself between a program and malloc, or what starts threads.
-TESTS = kinds random damage calls extras deep rows moving leftovers traps odd zones small_zones \
+TESTS = kinds random damage calls rules numbers extras deep rows moving leftovers traps odd zones small_zones \
     $(if $(filter Darwin,$(shell uname)),,no_memory limits pieces)
 test: $(TESTS:%=$(OUT)/%.txt)
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
