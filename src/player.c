@@ -36,7 +36,8 @@ struct pagella_player {
     pag_shape shape, canvas_shape;
     uint32_t number; /* that the next chunk of the animation has */
     uint32_t count; /* frames that were played */
-    uint64_t end; /* of the last one, in nanoseconds */
+    uint64_t end; /* of the last one, in milliseconds */
+    uint64_t rest, parts; /* and so many of these parts of the next millisecond */
     frame last; /* what is still to be done with its place */
     pagella_status status; /* a failure stays */
     uint8_t *canvas, *kept; /* the whole picture, and what was there before the last frame */
@@ -66,6 +67,7 @@ pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagel
     p->canvas_layout = (p->head.bits == 16U) ? PAGELLA_RGBA16 : PAGELLA_RGBA;
     p->canvas_shape = pag_shape_of(p->canvas_layout);
     p->pixel = pag_shape_bytes(&p->canvas_shape);
+    p->parts = 1;
     const uint64_t row = (uint64_t)p->head.width * p->pixel;
     if (status == PAGELLA_OK && !pag_layout_holds(&p->shape, &p->head)) {
         status = PAGELLA_UNSUPPORTED;
@@ -383,15 +385,34 @@ static void show_place(const pagella_player *p, const pagella_rectangle *r, uint
     }
 }
 
-static uint64_t to_milliseconds(uint64_t nanoseconds) {
-    return (nanoseconds + 500000U) / 1000000U;
+/* When the last frame ends, to the nearest millisecond, and up from a half on. */
+static uint64_t end_of(const pagella_player *p) {
+    return p->end + (p->rest >= p->parts - p->rest ? 1U : 0U);
+}
+
+/* Counts in parts of a millisecond that the next time needs, too. Beyond 32 bits it rounds to the nearest part. */
+static void change_parts(pagella_player *p, uint32_t per_second) {
+    uint64_t a = p->parts;
+    uint64_t b = per_second;
+    while (b != 0U) {
+        const uint64_t rest = a % b;
+        a = b;
+        b = rest;
+    }
+    uint64_t parts = p->parts / a * per_second;
+    parts = (parts <= UINT32_MAX) ? parts : UINT32_MAX / per_second * per_second;
+    p->rest = (p->rest * parts + p->parts / 2U) / p->parts;
+    p->parts = parts;
 }
 
 /* Times are rounded where frames end, so that they never drift. */
 static void tell_time(pagella_player *p, const frame *f, pagella_shown *shown) {
-    shown->start = to_milliseconds(p->end);
-    p->end += ((uint64_t)f->time * 1000000000U + f->per_second / 2U) / f->per_second;
-    shown->milliseconds = (uint32_t)(to_milliseconds(p->end) - shown->start);
+    shown->start = end_of(p);
+    change_parts(p, f->per_second);
+    p->rest += (uint64_t)f->time * 1000U * (p->parts / f->per_second);
+    p->end += p->rest / p->parts;
+    p->rest %= p->parts;
+    shown->milliseconds = (uint32_t)(end_of(p) - shown->start);
 }
 
 static pagella_status next_frame(pagella_player *p, frame *f) {
@@ -421,7 +442,7 @@ pagella_status pagella_player_next(pagella_player *p, uint8_t *pixels, size_t st
     }
     const uint32_t frames = (p->head.frames != 0U) ? p->head.frames : 1U;
     if (p->count == frames) {
-        *shown = (pagella_shown){.is_end = true, .start = to_milliseconds(p->end)};
+        *shown = (pagella_shown){.is_end = true, .start = end_of(p)};
         return PAGELLA_OK;
     }
     frame f;
