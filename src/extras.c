@@ -17,7 +17,9 @@ enum {
     MOST_PART = 1 << 30,
 };
 
-#define USUAL_MEMORY ((size_t)256 << 20U)
+/* What the format says of sRGB in other words. */
+enum { SRGB_GAMMA = 45455 };
+static const uint32_t srgb_chromaticities[8] = {31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000};
 
 static const char profile_name[] = "ICC profile";
 /* The name of XMP, that it is not compressed, and neither a language nor a translated name. */
@@ -58,6 +60,12 @@ static bool has_screen(const pagella_extras *e) {
     return any != 0U;
 }
 
+static bool fits_srgb(const pagella_extras *e) {
+    return e->srgb == PAGELLA_NOT_SAID ||
+           ((e->gamma == 0U || e->gamma == SRGB_GAMMA) &&
+            (!has_chromaticities(e) || memcmp(e->chromaticities, srgb_chromaticities, sizeof e->chromaticities) == 0));
+}
+
 /* Whether each of the numbers may stand in a file. None may have the highest bit. */
 static bool are_numbers_sound(const pagella_extras *e) {
     uint32_t all = e->gamma | e->density_x | e->density_y | e->screen_most | e->screen_least | e->brightest_pixel |
@@ -77,7 +85,7 @@ bool pag_extras_are_sound(const pagella_extras *e, bool is_grey) {
         (e->xmp == NULL && e->xmp_size != 0U)) {
         return false;
     }
-    return are_numbers_sound(e) && (!has_screen(e) || has_cicp(e)) &&
+    return are_numbers_sound(e) && fits_srgb(e) && (!has_screen(e) || has_cicp(e)) &&
            (e->icc_size == 0U || is_profile(e->icc, e->icc_size, is_grey ? "GRAY" : "RGB ")) &&
            (e->exif_size == 0U || is_exif(e->exif, e->exif_size)) &&
            (e->xmp_size == 0U || memchr(e->xmp, 0, e->xmp_size) == NULL);
@@ -398,6 +406,10 @@ static pagella_status gather(const found *f, pagella_extras **extras) {
         e->screen_most = 0;
         e->screen_least = 0;
         memset(e->screen_chromaticities, 0, sizeof e->screen_chromaticities);
+    }
+    if (!fits_srgb(e)) { /* older ways to say the same, which are wrong */
+        e->gamma = 0;
+        memset(e->chromaticities, 0, sizeof e->chromaticities);
     }
     uint8_t *to = (uint8_t *)(e + 1);
     e->icc = put_part(&to, &f->icc);

@@ -102,6 +102,7 @@ static pagella_extras some_extras(uint8_t profile[200]) {
     e.transfer = e.primaries;
     e.screen_most = e.primaries;
     e.srgb = (pagella_srgb)any(5);
+    e.gamma = (e.srgb != PAGELLA_NOT_SAID) ? 45455U : e.gamma; /* what sRGB has */
     return e;
 }
 
