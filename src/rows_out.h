@@ -30,6 +30,7 @@ typedef struct pag_plan {
     bool is_told; /* the caller named the colours, and there may still be others */
     uint32_t colour_count; /* for indexed and grey pictures */
     uint32_t colours[256]; /* red at the bottom, alpha at the top */
+    uint32_t spare; /* the place of one among them that no pixel has, to be taken later, or 0 */
     /* Where to find the index of a colour: places hold it and 1, or 0 while they are free. */
     uint32_t key[1 << PAG_PLACE_BITS];
     uint16_t place[1 << PAG_PLACE_BITS];
@@ -55,8 +56,18 @@ void pag_plan_end(pag_plan *plan, pag_profile profile);
 size_t pag_plan_list_bytes(const pag_plan *plan);
 void pag_plan_drop_list(pag_plan *plan, pag_profile profile);
 
-/* For pictures that share a list of colours: adds one, if there is still place, and codes rows as a kind of 8 bits. */
-bool pag_plan_add_colour(pag_plan *plan, uint32_t colour);
+/*
+ * For pictures that share a list of colours, whose order must not change. A place is kept spare for a colour that may be
+ * needed later, if it has none and the list has room. It can take the place, and give it back before others come. Pixels
+ * take it, too, but only when all other places are taken.
+ */
+void pag_plan_keep_spare(pag_plan *plan, uint32_t colour);
+bool pag_plan_take_spare(pag_plan *plan, uint32_t colour);
+void pag_plan_free_spare(pag_plan *plan, uint32_t place);
+/* Forgets it if it is the last one, for a list that is complete. */
+void pag_plan_drop_spare(pag_plan *plan);
+
+/* Codes rows as a kind of 8 bits. */
 void pag_plan_use(pag_plan *plan, uint32_t width, pag_kind kind);
 
 /* How filters are chosen. */

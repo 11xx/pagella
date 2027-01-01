@@ -31,6 +31,9 @@ enum {
     SAMPLED = 32, /* of so many bytes, eight are looked at to choose a filter */
 };
 
+/* What stands in a spare place: full, so that the file need not say that any colour has alpha. */
+#define NO_COLOUR UINT32_C(0xFF000000)
+
 static inline bool has_blue_first(pagella_layout layout) {
     return layout == PAGELLA_BGRA || layout == PAGELLA_BGRX || layout == PAGELLA_BGR;
 }
@@ -89,10 +92,14 @@ static inline __attribute__((always_inline)) bool list_row(pag_plan *l, const ui
         if (l->place[h] != 0U) {
             continue;
         }
-        if (l->colour_count == MOST_COLOURS) {
+        if (l->colour_count < MOST_COLOURS) {
+            l->colours[l->colour_count++] = v;
+        } else if (l->spare != 0U) {
+            l->colours[l->spare] = v;
+            l->spare = 0;
+        } else {
             return false;
         }
-        l->colours[l->colour_count++] = v;
         l->key[h] = v;
         l->place[h] = 1;
     }
@@ -347,14 +354,35 @@ void pag_plan_drop_list(pag_plan *l, pag_profile profile) {
     choose_samples(l, profile);
 }
 
-bool pag_plan_add_colour(pag_plan *l, uint32_t colour) {
+void pag_plan_keep_spare(pag_plan *l, uint32_t colour) {
+    if (l->spare == 0U && l->colour_count < MOST_COLOURS && l->place[find_place(l, colour)] == 0U) {
+        l->spare = l->colour_count++;
+        l->colours[l->spare] = NO_COLOUR;
+    }
+}
+
+bool pag_plan_take_spare(pag_plan *l, uint32_t colour) {
     const uint32_t h = find_place(l, colour);
-    if (l->place[h] == 0U && l->colour_count < MOST_COLOURS) {
-        l->colours[l->colour_count++] = colour;
+    if (l->place[h] == 0U && l->spare != 0U) {
+        l->colours[l->spare] = colour;
+        l->spare = 0;
         l->key[h] = colour;
         l->place[h] = 1;
     }
     return l->place[h] != 0U;
+}
+
+void pag_plan_free_spare(pag_plan *l, uint32_t place) {
+    l->place[find_place(l, l->colours[place])] = 0; /* it came last, so no search for another one passes here */
+    l->colours[place] = NO_COLOUR;
+    l->spare = place;
+}
+
+void pag_plan_drop_spare(pag_plan *l) {
+    if (l->spare != 0U && l->spare + 1U == l->colour_count) {
+        l->colour_count = l->spare;
+        l->spare = 0;
+    }
 }
 
 void pag_plan_use(pag_plan *l, uint32_t width, pag_kind kind) {
@@ -366,7 +394,9 @@ void pag_plan_use(pag_plan *l, uint32_t width, pag_kind kind) {
     l->has_few_colours = kind == PAG_INDEXED;
     l->has_key = false;
     for (uint32_t i = 0; l->has_few_colours && i < l->colour_count; ++i) {
-        l->place[find_place(l, l->colours[i])] = (uint16_t)(1U + i);
+        if (i == 0U || i != l->spare) { /* the spare place is never the first */
+            l->place[find_place(l, l->colours[i])] = (uint16_t)(1U + i);
+        }
     }
 }
 

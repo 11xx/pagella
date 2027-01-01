@@ -154,26 +154,16 @@ static bool can_say(pagella_animation_writer *w, const pagella_rectangle *r) {
     return bad == 0U;
 }
 
-/* What stands for a pixel that stays as it was. By index it takes a colour, for which there may be no place. */
-static bool find_hole(pagella_animation_writer *w, uint8_t hole[PIXEL]) {
-    memset(hole, 0, PIXEL);
-    if (w->way == BY_KEY) {
-        memcpy(hole, key, PIXEL);
-    } else if (w->way == BY_INDEX) {
-        return pag_plan_add_colour(&w->plan, 0);
-    }
-    return true;
-}
-
-/* Makes holes where nothing has changed. False when a new pixel lets others shine through, or when it is not worth it. */
+/*
+ * Makes holes where nothing has changed. False when a new pixel lets others shine through, when it is not worth it, or
+ * when there is no place for the colour that holes take by index.
+ */
 static bool make_holes(pagella_animation_writer *w, const pagella_rectangle *r) {
     enum { WORTH = 32 }; /* one pixel in so many */
-    uint8_t hole[PIXEL];
+    static const uint8_t none[PIXEL];
+    const uint8_t *hole = (w->way == BY_KEY) ? key : none;
     size_t same = 0;
     uint8_t clear = 255;
-    if (!find_hole(w, hole)) {
-        return false;
-    }
     for (uint32_t y = 0; y < r->height; ++y) {
         const uint8_t *a = pixel_at(w, w->now, r->left, r->top + y);
         const uint8_t *b = pixel_at(w, w->before, r->left, r->top + y);
@@ -185,7 +175,8 @@ static bool make_holes(pagella_animation_writer *w, const pagella_rectangle *r) 
             clear &= is_same ? 255U : a[x + 3U];
         }
     }
-    return clear == 255U && same >= (size_t)r->width * r->height / WORTH;
+    return clear == 255U && same != 0U && same >= (size_t)r->width * r->height / WORTH &&
+           (w->way != BY_INDEX || pag_plan_take_spare(&w->plan, 0));
 }
 
 /* Codes a part of a picture. */
@@ -220,12 +211,20 @@ static pagella_status add_part(pagella_animation_writer *w, const pagella_rectan
     pag_buffer holed = {0};
     uint32_t chunks = 0;
     uint32_t holed_chunks = 0;
-    const bool has_holes = w->frames != 0U && picture == w->now && make_holes(w, r);
+    const bool may_have_holes = w->frames != 0U && picture == w->now;
+    if (may_have_holes && w->way == BY_INDEX) { /* early, since a file names the alpha of all colours in front, too */
+        pag_plan_keep_spare(&w->plan, 0);
+    }
+    const uint32_t spare = w->plan.spare;
+    const bool has_holes = may_have_holes && make_holes(w, r);
     pagella_status status = code_part(w, r, pixel_at(w, picture, r->left, r->top), stride, &whole, &chunks);
     if (status == PAGELLA_OK && has_holes) {
         status = code_part(w, r, w->part, (size_t)r->width * PIXEL, &holed, &holed_chunks);
     }
     const bool is_holed = has_holes && holed.size < whole.size;
+    if (!is_holed && w->plan.spare != spare) {
+        pag_plan_free_spare(&w->plan, spare);
+    }
     if (status == PAGELLA_OK) {
         uint8_t control[CONTROL_SIZE] = {0};
         uint8_t *p = control + PAG_CHUNK_HEAD;
@@ -289,6 +288,7 @@ static pagella_status make_file(pagella_animation_writer *w, pag_buffer *file) {
         return status;
     }
     static const pag_kind kinds[] = {[BY_INDEX] = PAG_INDEXED, [BY_KEY] = PAG_RGB, [BY_ALPHA] = PAG_RGBA};
+    pag_plan_drop_spare(&w->plan);
     pag_plan_use(&w->plan, w->animation.width, kinds[w->way]);
     uint8_t control[PAG_CHUNK_HEAD + 8 + PAG_CHUNK_END];
     pag_store_number(control + PAG_CHUNK_HEAD, w->frames);
