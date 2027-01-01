@@ -22,7 +22,7 @@ typedef enum pagella_status {
     PAGELLA_OK = 0,
     PAGELLA_NO_MEMORY,
     PAGELLA_BAD_ARGUMENT,
-    PAGELLA_TOO_LARGE, /* more than the format or a limit of the caller allows */
+    PAGELLA_TOO_LARGE, /* more than the format or a limit of memory allows */
     PAGELLA_SOURCE_FAILED, /* a function that gives rows returned false */
     PAGELLA_SINK_FAILED, /* a function that takes bytes or rows returned false */
     PAGELLA_NOT_PNG,
@@ -104,7 +104,10 @@ typedef struct pagella_extras {
 /* Null takes the usual ones, which are those of a structure full of zeros. */
 typedef struct pagella_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses. The file does not depend on it. */
-    /* Most bytes that reading may take beside file and pixels. 0 stands for 256 MiB and 16 bytes for each pixel. */
+    /*
+     * Most bytes that reading may take beside file and pixels. 0 stands for 256 MiB and 16 bytes for each pixel. A file
+     * that needs more is PAGELLA_TOO_LARGE.
+     */
     size_t memory;
     const pagella_extras *extras; /* for writing, or null. What breaks the rules of PNG is a bad argument. */
     /* For files that are written once and read by many: smaller, for many times the time of writing. */

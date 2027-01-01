@@ -37,7 +37,6 @@ typedef struct job {
     uint8_t *pixels;
     size_t stride;
     size_t memory; /* that may still be taken */
-    pagella_status too_much; /* what to say when more is needed: only the caller's own limit is one */
     /* Rows for a sink take turns in the pixels, behind the last one of those before. Null for a picture in memory. */
     const pagella_rows_sink *sink;
     uint32_t given; /* rows that the sink has */
@@ -353,7 +352,7 @@ static pagella_status read_in_order(job *j) {
     }
     const needs n = needs_of(j, &all);
     if (n.all > j->memory) {
-        return j->too_much;
+        return PAGELLA_TOO_LARGE;
     }
     uint8_t *memory = malloc((size_t)n.all);
     if (memory == NULL) {
@@ -604,7 +603,6 @@ uint64_t pag_memory_limit(const pag_head *h, const pagella_options *options) {
 
 static void set_limit(job *j, const pagella_options *options) {
     j->memory = (size_t)pag_memory_limit(&j->head, options);
-    j->too_much = (options != NULL && options->memory != 0U) ? PAGELLA_TOO_LARGE : PAGELLA_NO_MEMORY;
 }
 
 pagella_status pag_read_stream(const pag_head *head, const uint8_t *data, size_t size, const pagella_options *options,
@@ -634,7 +632,7 @@ static pagella_status read_pixels(job *j, const pagella_options *options, uint8_
     if (j->sink != NULL) { /* an interlaced picture is only known at its end */
         const uint64_t rows = j->head.is_interlaced ? j->head.height : GIVEN / stride + 2U;
         if (rows > j->memory / stride) {
-            return j->too_much;
+            return PAGELLA_TOO_LARGE;
         }
         j->pixels = malloc((size_t)rows * stride);
         if (j->pixels == NULL) {
