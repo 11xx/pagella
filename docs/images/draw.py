@@ -25,13 +25,13 @@ THEMES = {
 # Averages of 25 pictures that no part of the library was tuned on: size in kB, and the milliseconds to save and open
 # one, each call in a new process. The levels of a program are joined by a line; its usual one has the larger dot.
 OWN = "pagella"
-OWN_THREADS = ((387, 5.63), (387, 13.73))   # on 8 threads, on one thread
+OWN_THREADS = ((387, 12.2), (387, 21.5))   # on 8 threads, on one thread
 PROGRAMS = [   # name, the usual level, all levels, which one carries the name, and where it stands: wide, narrow
-    ("fpnge", 0, [(638, 11.41)], 0, (-13, 5, "end"), (-12, 5, "end")),
-    ("libpng with zlib-ng", 2, [(636, 45.84), (465, 51.67), (452, 63.29), (445, 242.86)], 0, (12, -4, "start"),
+    ("fpnge", 0, [(638, 18.6)], 0, (-13, 5, "end"), (-12, 5, "end")),
+    ("libpng with zlib-ng", 2, [(636, 65.3), (465, 73.4), (452, 86.8), (445, 307.9)], 0, (12, -4, "start"),
      (10, -4, "start")),
-    ("libpng", 2, [(508, 71.13), (492, 78.41), (458, 138.41), (448, 398.71)], 0, (0, -12, "middle"), (4, -11, "middle")),
-    ("image-png", 2, [(915, 9.37), (676, 14.13), (454, 33.62), (423, 197.5)], 0, (12, 5, "start"), (12, 5, "start")),
+    ("libpng", 2, [(508, 94.6), (492, 103.5), (458, 164.4), (448, 485.2)], 0, (0, -12, "middle"), (4, -11, "middle")),
+    ("image-png", 2, [(915, 15.3), (676, 21.9), (454, 47.8), (423, 239.4)], 0, (12, 5, "start"), (12, 5, "start")),
 ]
 SIZES = range(0, 1001, 250)
 TIMES = (4, 600)
