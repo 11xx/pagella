@@ -256,7 +256,7 @@ static bool read_codes(pag_inflate *z) {
     const uint32_t literals = pag_in_take(in, 5) + 257U;
     const uint32_t distances = pag_in_take(in, 5) + 1U;
     const uint32_t given = pag_in_take(in, 4) + 4U;
-    if (literals > 286U || distances > 30U) {
+    if (literals > 286U) { /* two distances never occur either, but codes may list them */
         return false;
     }
     uint8_t short_lengths[LENGTH_SYMBOLS] = {0};
@@ -634,9 +634,9 @@ uint64_t pag_find_block(pag_inflate *z, const uint8_t *data, size_t size, uint64
         const uint32_t odd = (uint32_t)(at & 7U);
         w = (odd != 0U) ? w >> odd | next << (64U - odd) : w;
         next >>= odd;
-        /* One bit for each place: not the last block, own codes, and not too many symbols of either kind. */
-        uint64_t may = ~w & ~(w >> 1U) & w >> 2U & ~(w >> 4U & w >> 5U & w >> 6U & w >> 7U) &
-                       ~(w >> 9U & w >> 10U & w >> 11U & w >> 12U) & ((UINT64_C(1) << 48U) - 1U);
+        /* One bit for each place: not the last block, own codes, and not too many literals and lengths. */
+        uint64_t may =
+            ~w & ~(w >> 1U) & w >> 2U & ~(w >> 4U & w >> 5U & w >> 6U & w >> 7U) & ((UINT64_C(1) << 48U) - 1U);
         for (; may != 0U; may &= may - 1U) {
             const uint32_t i = (uint32_t)__builtin_ctzll(may);
             const uint64_t bit = at + i;
