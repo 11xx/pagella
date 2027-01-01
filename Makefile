@@ -81,24 +81,33 @@ KINDS_COUNT ?= 5000
 EXTRAS_COUNT ?= 1000
 DEEP_COUNT ?= 1000
 ROWS_COUNT ?= 60
+# Each sample that may differ at the very end takes a long picture of its own. With 8, only each eighth one does.
+ROWS_STEP ?= 1
 MOVING_COUNT ?= 300
 LEFTOVERS_COUNT ?= 600
 ZONES_COUNT ?= 24
 ODD_COUNT ?= 500
+# Each request for memory that fails takes a run of its own. With 4, only each fourth one fails.
+NO_MEMORY_STEP ?= 1
+# Of eight ways to write a long picture, 3 takes three that have each layout, number of threads and setting.
+LIMITS_STEP ?= 1
 # The linker of macOS cannot put itself between a program and malloc, or what starts threads.
 TESTS = kinds random damage calls rules numbers extras deep rows moving leftovers traps odd zones small_zones \
     $(if $(filter Darwin,$(shell uname)),,no_memory limits pieces)
+test-programs: $(TESTS:%=$(OUT)/tests/%)
 test: $(TESTS:%=$(OUT)/%.txt)
 $(OUT)/kinds.txt: RUN = $(FIRST) $(KINDS_COUNT)
 $(OUT)/random.txt: RUN = $(FIRST) $(RANDOM_COUNT)
 $(OUT)/damage.txt: RUN = $(FIRST) $(DAMAGE_COUNT)
 $(OUT)/extras.txt: RUN = $(FIRST) $(EXTRAS_COUNT)
 $(OUT)/deep.txt: RUN = $(FIRST) $(DEEP_COUNT)
-$(OUT)/rows.txt: RUN = $(FIRST) $(ROWS_COUNT)
+$(OUT)/rows.txt: RUN = $(FIRST) $(ROWS_COUNT) $(ROWS_STEP)
 $(OUT)/moving.txt: RUN = $(FIRST) $(MOVING_COUNT)
 $(OUT)/leftovers.txt: RUN = $(FIRST) $(LEFTOVERS_COUNT)
 $(OUT)/odd.txt: RUN = $(FIRST) $(ODD_COUNT)
 $(OUT)/zones.txt $(OUT)/small_zones.txt: RUN = $(FIRST) $(ZONES_COUNT)
+$(OUT)/no_memory.txt: RUN = $(NO_MEMORY_STEP)
+$(OUT)/limits.txt: RUN = $(LIMITS_STEP)
 $(OUT)/%.txt: $(OUT)/tests/% always
 	@$(RUNNER) $< $(RUN) > $@.part || { cat $@.part; exit 1; }
 	@mv $@.part $@
@@ -134,6 +143,17 @@ check-threads:
 	    $(OUT)/thread/small_zones.txt $(OUT)/thread/rows.txt $(OUT)/thread/moving.txt
 check-header:
 	$(CXX) -std=c++20 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ include/pagella.h
+
+# What every landing has to pass: all test programs in one build with both sanitizers, the longest ones with fewer cases
+# than in `check`. check-build compiles them without running any.
+LANDING = --no-print-directory OUT=$(OUT)/landing WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)'
+check-build:
+	$(MAKE) $(LANDING) test-programs
+check-landing: check-header check-build
+	ASAN_OPTIONS='$(ASAN_OPTIONS):$(strip $(RETURNED))' $(MAKE) $(LANDING) \
+	    KINDS_COUNT=500 RANDOM_COUNT=100 DAMAGE_COUNT=150 EXTRAS_COUNT=500 DEEP_COUNT=200 ROWS_COUNT=4 ROWS_STEP=8 \
+	    MOVING_COUNT=50 LEFTOVERS_COUNT=100 ODD_COUNT=60 ZONES_COUNT=4 NO_MEMORY_STEP=4 LIMITS_STEP=3 test
+	@echo "the check of a landing passed"
 
 # Makes small pictures smaller with the tool, and gives it some that it has to leave alone or refuse.
 check-tool: tool
@@ -193,5 +213,6 @@ clean:
 -include $(OBJECTS:.o=.d) $(wildcard $(OUT)/shared/*.d) $(wildcard $(OUT)/tests/*.d)
 .SECONDARY:
 
-.PHONY: all shared tool check-tool check-install install-shared install-tool try test check check-strict \
-    check-sanitized check-plain check-threads check-header fuzz race install format clean always
+.PHONY: all shared tool check-tool check-install install-shared install-tool try test test-programs check \
+    check-strict check-sanitized check-plain check-threads check-header check-build check-landing \
+    fuzz race install format clean always

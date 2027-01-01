@@ -1,5 +1,6 @@
-/* rows first count: writes pictures whose rows come from a function into a sink. Small ones have to give the file that
- * they give from memory, long ones the same for any number of threads and with exact pixels. */
+/* rows first count [step]: writes pictures whose rows come from a function into a sink. Small ones have to give the file
+ * that they give from memory, long ones the same for any number of threads and with exact pixels. With a step, only each
+ * step-th of the samples that may differ at the very end does. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -252,17 +253,20 @@ static void miss_samples(pagella_layout layout, const uint16_t rgba[4], uint32_t
     free(b.at);
 }
 
-static void miss_all_samples(void) {
+static void miss_all_samples(uint32_t step) {
     /* What the file leaves out for these: low bytes and colours, low bytes, colours, nothing. */
     static const uint16_t colours[][4] = {{0x5555, 0x5555, 0x5555, 65535},
                                           {0x1111, 0x2222, 0x3333, 65535},
                                           {0x1234, 0x1234, 0x1234, 65535},
                                           {0x1234, 0x2345, 0x3456, 65535},
                                           {0x1111, 0x1111, 0x1111, 0x7777}};
+    uint32_t round = 0;
     for (uint32_t layout = 0; layout < LAYOUTS; ++layout) {
         for (uint32_t i = 0; i < sizeof colours / sizeof *colours; ++i) {
             for (uint32_t sample = 0; sample < samples_of((pagella_layout)layout); ++sample) {
-                miss_samples((pagella_layout)layout, colours[i], sample);
+                if (round++ % step == 0U) {
+                    miss_samples((pagella_layout)layout, colours[i], sample);
+                }
             }
         }
     }
@@ -271,9 +275,11 @@ static void miss_all_samples(void) {
 int main(int argc, char **argv) {
     const uint32_t first = argc > 1 ? (uint32_t)atoi(argv[1]) : 0;
     const uint32_t count = argc > 2 ? (uint32_t)atoi(argv[2]) : 100;
+    const uint32_t step = argc > 3 ? (uint32_t)atoi(argv[3]) : 1;
     uint64_t sum = UINT64_C(0xCBF29CE484222325);
     miss_colours();
-    miss_all_samples();
+    CHECK(step > 0U);
+    miss_all_samples(step);
     for (uint32_t n = first; n < first + count; ++n) {
         state = n * UINT64_C(0x9E3779B97F4A7C15) + 3U;
         any(2);

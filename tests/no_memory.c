@@ -1,5 +1,6 @@
-/* no_memory: lets each request for memory fail in turn, while writing and while reading. Built with malloc, calloc and
- * realloc wrapped by the linker. */
+/* no_memory [step]: lets each request for memory fail in turn, while writing and while reading. With a step, only each
+ * step-th one fails while large pictures are written, and the next picture or number of threads begins at another one.
+ * Built with malloc, calloc and realloc wrapped by the linker. */
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -189,7 +190,10 @@ static void run_out_of_animations(void) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const int step = argc > 1 ? atoi(argv[1]) : 1;
+    int round = 0;
+    CHECK(step > 0);
     run_out_of_animations();
     run_out_of_rows();
     run_out_of_extras();
@@ -214,8 +218,8 @@ int main(void) {
         CHECK(pagella_write(&picture, &(pagella_options){.is_read_often = is_read_often}, &file, &size) == PAGELLA_OK);
         for (uint32_t threads = 1; threads <= 4U; threads += 3U) {
             const pagella_options options = {.threads = threads, .is_read_often = is_read_often};
-            int n = 0;
-            for (;; ++n) {
+            int n = round++ % step;
+            for (;; n += step) {
                 uint8_t *other = NULL;
                 size_t other_size = 0;
                 atomic_store(&left, n);

@@ -1,5 +1,6 @@
-/* limits: the most bytes that reading may take beside file and pixels, for every way to read and for limits that are
- * just enough and just not. Requests that the system refuses are told apart. Built with malloc and its kin wrapped. */
+/* limits [step]: the most bytes that reading may take beside file and pixels, for every way to read and for limits that
+ * are just enough and just not. Requests that the system refuses are told apart. With a step, only each step-th of the
+ * long pictures is written. Built with malloc and its kin wrapped. */
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -239,9 +240,11 @@ static void read_just_below(void) {
     free(noise);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const uint32_t step = argc > 1 ? (uint32_t)atoi(argv[1]) : 1;
+    CHECK(step > 0U);
     atomic_store(&left, -1);
-    for (uint32_t i = 0; i < 8U; ++i) {
+    for (uint32_t i = 0; i < 8U; i += step) {
         write_long((i & 1U) != 0U ? PAGELLA_RGBA16 : PAGELLA_RGBA, (i & 2U) != 0U ? 3U : 1U, (i & 4U) != 0U);
     }
     read_long();

@@ -127,6 +127,8 @@ The player draws on a canvas of its own with 8 or 16 bits a channel and gives th
 - lets each request for memory fail in turn, and counts what reading takes against its limit;
 - tries single rules of the format with a file that is made for each of them.
 
+`make -j8 check-landing` takes less than half a minute and is for every change: all test programs, the longest ones with fewer cases, in the build with the address and undefined behaviour sanitizers. What only the whole check finds are faults of the other three builds, such as in the code without vectors, differences between builds, races between threads, and rare cases.
+
 All builds have to write the same bytes. `make fuzz` lets libFuzzer look for more, without checksums in its way, and checks that files read on several threads are the same as in order.
 
 The checks on GitHub run all this with gcc and clang on x86-64 and ARM, and the tests without sanitizers on 32-bit x86 and macOS. The sums that the random test prints have to be the same on all of them. Once a day the fuzzer goes on from what it found before.
