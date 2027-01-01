@@ -11,19 +11,14 @@ enum {
     KEPT_BYTES = 8 << 20, /* a picture from a source that takes no more is looked at as a whole */
 };
 
-/* Writes a file whose plan is made. */
-static pagella_status write_all(const pagella_options *options, pag_pieces *p) {
-    const pagella_extras *extras = (options != NULL) ? options->extras : NULL;
-    p->threads = (options != NULL) ? options->threads : 0U;
-    p->is_thorough = options != NULL && options->is_read_often;
-    pag_buffer chunks = {0};
+/* Writes a file whose plan is made, with the chunks of the extras. */
+static pagella_status write_all(const pag_buffer *extras, const pag_pieces *p) {
     pag_buffer head = {0};
     pagella_status status = PAGELLA_NO_MEMORY;
-    if (pag_extras_write(extras, &chunks) && pag_head_write(p->plan, p->height, &chunks, &head)) {
+    if (pag_head_write(p->plan, p->height, extras, &head)) {
         status = p->sink.write(p->sink.context, head.bytes, head.size) ? PAGELLA_OK : p->sink_failure;
     }
     free(head.bytes);
-    free(chunks.bytes);
     if (status == PAGELLA_OK) {
         status = pag_pieces_write(p, NULL);
     }
@@ -37,18 +32,18 @@ static pagella_status write_all(const pagella_options *options, pag_pieces *p) {
  * Writes a small picture whose colours are listed. Where the list takes much of the file, it is written without one as
  * well, and the shorter file counts.
  */
-static pagella_status write_small(const pagella_options *options, pag_pieces *p, pag_plan *plan, pag_profile profile) {
+static pagella_status write_small(const pag_buffer *extras, pag_pieces *p, pag_plan *plan, pag_profile profile) {
     const pagella_sink sink = p->sink;
     const pagella_status sink_failure = p->sink_failure;
     pag_buffer made = {0};
     pag_buffer other = {0};
     p->sink = (pagella_sink){pag_buffer_add, &made};
     p->sink_failure = PAGELLA_NO_MEMORY;
-    pagella_status status = write_all(options, p);
-    if (status == PAGELLA_OK && pag_plan_list_bytes(plan) > made.size / LARGE_LIST) {
+    pagella_status status = write_all(extras, p);
+    if (status == PAGELLA_OK && pag_plan_list_bytes(plan) > (made.size - extras->size) / LARGE_LIST) {
         pag_plan_drop_list(plan, profile);
         p->sink.context = &other;
-        status = write_all(options, p);
+        status = write_all(extras, p);
     }
     if (status == PAGELLA_OK) {
         const pag_buffer *best = (other.size != 0U && other.size < made.size) ? &other : &made;
@@ -56,6 +51,21 @@ static pagella_status write_small(const pagella_options *options, pag_pieces *p,
     }
     free(made.bytes);
     free(other.bytes);
+    return status;
+}
+
+/* Writes what is planned, and looks for something shorter if the plan may still change for that. */
+static pagella_status write_planned(const pagella_options *options, pag_pieces *p, pag_plan *plan, pag_profile profile,
+                                    bool may_change) {
+    p->plan = plan;
+    p->threads = (options != NULL) ? options->threads : 0U;
+    p->is_thorough = options != NULL && options->is_read_often;
+    pag_buffer extras = {0};
+    pagella_status status = PAGELLA_NO_MEMORY;
+    if (pag_extras_write((options != NULL) ? options->extras : NULL, &extras)) {
+        status = may_change ? write_small(&extras, p, plan, profile) : write_all(&extras, p);
+    }
+    free(extras.bytes);
     return status;
 }
 
@@ -71,7 +81,6 @@ static pagella_status write_picture(const pagella_picture *a, const pagella_opti
         const pag_profile profile = pag_profile_for((options != NULL) ? options->extras : NULL, a->layout);
         pag_plan_end(plan, profile);
         pag_pieces p = {
-            .plan = plan,
             .height = a->height,
             .pixels = a->pixels,
             .stride = a->stride,
@@ -83,7 +92,7 @@ static pagella_status write_picture(const pagella_picture *a, const pagella_opti
             pag_plan_drop_list(plan, profile);
             is_small = false;
         }
-        status = is_small ? write_small(options, &p, plan, profile) : write_all(options, &p);
+        status = write_planned(options, &p, plan, profile, is_small);
     }
     free(plan);
     return status;
@@ -167,15 +176,15 @@ pagella_status pagella_write_rows(const pagella_rows *rows, const pagella_option
         status = PAGELLA_OK;
     }
     if (status == PAGELLA_OK) {
-        pag_plan_end(plan, pag_profile_for(extras, rows->layout));
+        const pag_profile profile = pag_profile_for(extras, rows->layout);
+        pag_plan_end(plan, profile);
         pag_pieces p = {
-            .plan = plan,
             .height = rows->height,
             .source = rows,
             .sink = *sink,
             .sink_failure = PAGELLA_SINK_FAILED,
         };
-        status = write_all(options, &p);
+        status = write_planned(options, &p, plan, profile, false);
     }
     free(plan);
     return status;

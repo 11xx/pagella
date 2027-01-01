@@ -327,7 +327,9 @@ size_t pag_plan_list_bytes(const pag_plan *l) {
     for (uint32_t i = 0; i < l->colour_count; ++i) {
         clear += (l->colours[i] >> 24U != 255U) ? 1U : 0U;
     }
-    return (l->kind == PAG_INDEXED) ? 3U * (size_t)l->colour_count + clear : 0U;
+    const size_t around = PAG_CHUNK_HEAD + PAG_CHUNK_END;
+    clear += (clear != 0U) ? around : 0U;
+    return (l->kind == PAG_INDEXED) ? around + 3U * (size_t)l->colour_count + clear : 0U;
 }
 
 /* The list now has red first, and the colours with alpha stand in front. */

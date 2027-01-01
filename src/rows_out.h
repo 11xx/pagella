@@ -51,7 +51,7 @@ void pag_plan_begin(pag_plan *plan, pagella_layout layout, uint32_t width);
 void pag_plan_assume(pag_plan *plan, pagella_layout layout, uint32_t width);
 void pag_plan_look(pag_plan *plan, const uint8_t *pixels, size_t stride, uint32_t rows, uint8_t *room);
 void pag_plan_end(pag_plan *plan, pag_profile profile);
-/* What the list of colours takes in the file, and the same picture without one, for a plan that has ended. */
+/* What the chunks of the list of colours take in the file, and the same picture without one, for a plan that has ended. */
 size_t pag_plan_list_bytes(const pag_plan *plan);
 void pag_plan_drop_list(pag_plan *plan, pag_profile profile);
 
