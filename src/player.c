@@ -72,9 +72,9 @@ pagella_status pagella_player_open(const uint8_t *file, size_t size, const pagel
     if (status == PAGELLA_OK && !pag_layout_holds(&p->shape, &p->head)) {
         status = PAGELLA_UNSUPPORTED;
     }
-    /* One canvas is the picture, one what comes back later, and one a frame that is blended. */
+    /* What single frames need beside the picture is counted when they come. */
     const uint64_t limit = pag_memory_limit(&p->head, options);
-    if (status == PAGELLA_OK && p->head.height > (limit - sizeof *p) / 3U / row) {
+    if (status == PAGELLA_OK && p->head.height > (limit - sizeof *p - 1U) / row) {
         status = PAGELLA_TOO_LARGE;
     }
     if (status == PAGELLA_OK) {
