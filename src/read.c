@@ -331,6 +331,7 @@ static bool read_stretch(job *j, stretch *s, uint8_t *memory, bool is_last) {
         f->z.in = (pag_in){.next = j->file, .end = j->file + j->size};
     } else {
         f->z.feed = &f->feed;
+        f->z.in = (pag_in){.next = f->feed.buffer, .end = f->feed.buffer};
     }
     const bool is_read =
         (s->first != 0U || pag_inflate_head(&f->z)) && flow_rows(j, f, &room, s, stretch_bytes(&j->head, s));

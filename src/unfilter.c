@@ -419,16 +419,16 @@ static PAG_AVX2 bool restore_rows(const pag_move *m, const uint8_t *rows, uint32
     const size_t half = (size_t)m->width * 4U + 1U;
     const orders o = orders_of(m);
     memset(room, 0, half);
-    above = (above != NULL) ? above : room;
+    const uint8_t *first = (above != NULL) ? above : room;
     for (uint32_t y = 0; y < count;) {
         const uint8_t *row = rows + y * line;
         uint8_t *to = pixels + y * stride;
+        above = (y == 0U) ? first : pixels + (y - 1U) * stride;
         if (row[0] >= PAG_FILTERS) {
             return false;
         }
         if (row[0] <= PAG_UP) {
             restore_one(m, &o, (pag_filter)row[0], row + 1, above, to);
-            above = to;
             y += 1U;
             continue;
         }
@@ -446,7 +446,6 @@ static PAG_AVX2 bool restore_rows(const pag_move *m, const uint8_t *rows, uint32
         }
         restore_four(m, &o, &r, filters);
         y += ROWS;
-        above = to + (ROWS - 1U) * stride;
     }
     return true;
 }

@@ -97,15 +97,16 @@ void pagella_player_close(pagella_player *p) {
     }
 }
 
-static uint8_t *canvas_at(const pagella_player *p, const pagella_rectangle *r) {
-    return p->canvas + (size_t)r->top * p->canvas_row + (size_t)r->left * p->pixel;
+/* Where row y of a place begins. */
+static uint8_t *canvas_at(const pagella_player *p, const pagella_rectangle *r, uint32_t y) {
+    return p->canvas + ((size_t)r->top + y) * p->canvas_row + (size_t)r->left * p->pixel;
 }
 
 /* Moves a part of the canvas into other memory without gaps, or back. */
 static void move_place(const pagella_player *p, const pagella_rectangle *r, uint8_t *kept, bool is_back) {
     const size_t row = (size_t)r->width * p->pixel;
-    uint8_t *at = canvas_at(p, r);
-    for (uint32_t y = 0; y < r->height; ++y, at += p->canvas_row, kept += row) {
+    for (uint32_t y = 0; y < r->height; ++y, kept += row) {
+        uint8_t *at = canvas_at(p, r, y);
         memcpy(is_back ? at : kept, is_back ? kept : at, row);
     }
 }
@@ -140,9 +141,8 @@ static void dispose_last(pagella_player *p) {
         give_back(p, p->kept, place_bytes(p, r));
         p->kept = NULL;
     } else if (p->last.dispose == CLEAR) {
-        uint8_t *at = canvas_at(p, r);
-        for (uint32_t y = 0; y < r->height; ++y, at += p->canvas_row) {
-            memset(at, 0, (size_t)r->width * p->pixel);
+        for (uint32_t y = 0; y < r->height; ++y) {
+            memset(canvas_at(p, r, y), 0, (size_t)r->width * p->pixel);
         }
     }
 }
@@ -216,8 +216,8 @@ static pagella_status draw_frame(pagella_player *p, const frame *f, const uint8_
     pag_head head = p->head;
     head.width = f->place.width;
     head.height = f->place.height;
-    uint8_t *to = canvas_at(p, &f->place);
     if (!f->is_blended) {
+        uint8_t *to = canvas_at(p, &f->place, 0);
         return pag_read_stream(&head, data, size, &p->options, p->canvas_layout, to, p->canvas_row);
     }
     const size_t row = (size_t)head.width * p->pixel;
@@ -227,7 +227,8 @@ static pagella_status draw_frame(pagella_player *p, const frame *f, const uint8_
         return status;
     }
     status = pag_read_stream(&head, data, size, &p->options, p->canvas_layout, made, row);
-    for (uint32_t y = 0; status == PAGELLA_OK && y < head.height; ++y, to += p->canvas_row) {
+    for (uint32_t y = 0; status == PAGELLA_OK && y < head.height; ++y) {
+        uint8_t *to = canvas_at(p, &f->place, y);
         if (p->head.bits == 16U) {
             blend_deep_row(made + y * row, to, head.width);
         } else {
@@ -375,10 +376,10 @@ static pagella_rectangle join_places(const pagella_rectangle *a, const pagella_r
 
 /* Gives the caller what may have changed. */
 static void show_place(const pagella_player *p, const pagella_rectangle *r, uint8_t *pixels, size_t stride) {
-    const uint8_t *from = canvas_at(p, r);
-    uint8_t *to = pixels + r->top * stride + (size_t)r->left * pag_shape_bytes(&p->shape);
-    for (uint32_t y = 0; y < r->height; ++y, from += p->canvas_row, to += stride) {
-        pag_shape_convert(&p->canvas_shape, from, r->width, &p->shape, to);
+    const size_t left = (size_t)r->left * pag_shape_bytes(&p->shape);
+    for (uint32_t y = 0; y < r->height; ++y) {
+        uint8_t *to = pixels + ((size_t)r->top + y) * stride + left;
+        pag_shape_convert(&p->canvas_shape, canvas_at(p, r, y), r->width, &p->shape, to);
     }
 }
 

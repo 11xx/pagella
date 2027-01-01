@@ -135,14 +135,14 @@ static bool find_change(const pagella_animation_writer *w, pagella_rectangle *r)
 /* Whether the way that the frames go can say all pixels of a part. */
 static bool can_say(pagella_animation_writer *w, const pagella_rectangle *r) {
     const size_t stride = (size_t)w->animation.width * PIXEL;
-    const uint8_t *from = pixel_at(w, w->now, r->left, r->top);
     if (w->way == BY_INDEX) {
         w->plan.width = r->width;
-        pag_plan_look(&w->plan, from, stride, r->height, NULL);
+        pag_plan_look(&w->plan, pixel_at(w, w->now, r->left, r->top), stride, r->height, NULL);
         return w->plan.has_few_colours;
     }
     uint32_t bad = 0;
-    for (uint32_t y = 0; w->way == BY_KEY && y < r->height; ++y, from += stride) {
+    for (uint32_t y = 0; w->way == BY_KEY && y < r->height; ++y) {
+        const uint8_t *from = pixel_at(w, w->now, r->left, r->top + y);
         for (size_t x = 0; x < r->width; ++x) {
             uint32_t a;
             uint32_t b;

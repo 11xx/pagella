@@ -678,7 +678,9 @@ bool pag_inflate_finish(pag_inflate *z, uint8_t *out, size_t *at) {
 
 bool pag_inflate_head(pag_inflate *z) {
     look_ahead(z);
-    const uint8_t head[PAG_ZLIB_HEAD] = {(uint8_t)pag_in_take(&z->in, 8), (uint8_t)pag_in_take(&z->in, 8)};
+    uint8_t head[PAG_ZLIB_HEAD];
+    head[0] = (uint8_t)pag_in_take(&z->in, 8);
+    head[1] = (uint8_t)pag_in_take(&z->in, 8);
     return pag_is_zlib_head(head) && !pag_in_is_over(&z->in);
 }
 
