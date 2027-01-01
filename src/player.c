@@ -415,6 +415,18 @@ static void tell_time(pagella_player *p, const frame *f, pagella_shown *shown) {
     shown->milliseconds = (uint32_t)(end_of(p) - shown->start);
 }
 
+/* Whether no more frames follow the last one. What else stands there does not matter, nor does a missing end. */
+static bool is_over(pagella_player *p) {
+    chunk c;
+    while (look_at_chunk(p, &c) == PAGELLA_OK && !pag_is_named(c.at, "IEND")) {
+        if (pag_is_named(c.at, "fcTL") || pag_is_named(c.at, "fdAT")) {
+            return false;
+        }
+        pass_chunk(p, &c);
+    }
+    return true;
+}
+
 static pagella_status next_frame(pagella_player *p, frame *f) {
     const pagella_rectangle all = {.width = p->head.width, .height = p->head.height};
     if (p->head.frames == 0U) { /* a still picture */
@@ -442,6 +454,10 @@ pagella_status pagella_player_next(pagella_player *p, uint8_t *pixels, size_t st
     }
     const uint32_t frames = (p->head.frames != 0U) ? p->head.frames : 1U;
     if (p->count == frames) {
+        if (p->head.frames != 0U && !is_over(p)) {
+            p->status = PAGELLA_DAMAGED; /* there are more frames than the file says */
+            return p->status;
+        }
         *shown = (pagella_shown){.is_end = true, .start = end_of(p)};
         return PAGELLA_OK;
     }
